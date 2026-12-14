@@ -223,7 +223,7 @@ def test_packaged_execution_and_recovery(tmp_path):
                 'working_directory':'/tmp','output_directory':'/outputs','required_outputs':['result.txt']}}}}
         exec_python('from pathlib import Path; Path("/tmp/release.json").write_text('+repr(json.dumps(config))+'); Path("/tmp/params.json").write_text(\'{"mode":"slow"}\')')
         release_id = cli('register-model-release','--config','/tmp/release.json')['id']
-        run_id = cli('submit-run','--release-id',release_id,'--parameters','/tmp/params.json')['id']
+        run_id = cli('submit-run','--release-id',release_id,'--parameters','/tmp/params.json','--no-reuse')['id']
         values['publisher']['replicas'] = values['worker']['replicas'] = 1
         upgrade()
         command([*k,'rollout','status','deployment/mic3-worker','--timeout=120s'])

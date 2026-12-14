@@ -8,7 +8,7 @@ from uuid import UUID
 
 from mic3_api.application.models.catalog import ReleaseDefinition
 from mic3_api.application.runs.errors import RunNotFound
-from mic3_api.application.runs.fingerprint import matches_fingerprint
+from mic3_api.application.runs.fingerprint import matches_payload
 from mic3_api.application.runs.status import RunStatus
 
 __all__ = ["AcceptRun", "AcceptanceResult", "AcceptanceTransaction", "RunAcceptanceStore",
@@ -23,6 +23,7 @@ class RunForAcceptance:
     status: str
     accepted_at: datetime | None
     failure_code: str | None
+    fingerprint_payload: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -58,7 +59,8 @@ class AcceptRun:
             run = transaction.run
             if run.accepted_at is not None or run.status != RunStatus.QUEUED:
                 return AcceptanceResult(run, "unchanged")
-            compatible = matches_fingerprint(transaction.load_release(), run.parameters, run.fingerprint)
+            compatible = matches_payload(transaction.load_release(), run.parameters,
+                                         run.fingerprint_payload, run.fingerprint)
             if compatible:
                 outcome = replace(run, accepted_at=datetime.now(timezone.utc))
             else:

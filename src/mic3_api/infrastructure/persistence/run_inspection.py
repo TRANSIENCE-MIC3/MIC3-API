@@ -19,14 +19,17 @@ class SqlAlchemyRunInspection:
             if run is None:
                 raise RunNotFound("Run does not exist.")
             artifacts = self._session.scalars(
-                select(RunArtifact).where(RunArtifact.run_id == run_id).order_by(RunArtifact.object_key))
+                select(RunArtifact).where(RunArtifact.run_id == (run.reused_from_run_id or run_id))
+                .order_by(RunArtifact.object_key))
             events = self._session.scalars(
                 select(OutboxEvent).where(OutboxEvent.run_id == run_id)
                 .order_by(OutboxEvent.created_at, OutboxEvent.id))
             return {
                 "id": run.id, "model_release_id": run.model_release_id,
                 "requested_by": run.requested_by, "parameters": run.parameters,
-                "fingerprint": run.fingerprint, "status": run.status, "created_at": run.created_at,
+                "fingerprint": run.fingerprint, "fingerprint_payload": run.fingerprint_payload,
+                "reuse_requested": run.reuse_requested, "reused_from_run_id": run.reused_from_run_id,
+                "status": run.status, "created_at": run.created_at,
                 "accepted_at": run.accepted_at, "failure_code": run.failure_code,
                 "dispatch_started_at": run.dispatch_started_at, "job_name": f"mic3-run-{run.id}",
                 "job_namespace": run.job_namespace, "job_uid": run.job_uid, "finished_at": run.finished_at,

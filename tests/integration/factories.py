@@ -59,15 +59,20 @@ def changed_config(change: str = "command", **overrides) -> dict:
     return config
 
 
+def other_image_config() -> dict:
+    """CONFIG under another image: a different computation and a separate release."""
+    return deepcopy(CONFIG) | {"image_digest": CONFIG["image_digest"].split("@")[0] + "@sha256:" + "b" * 64}
+
+
 def register(engine: Engine, config: dict | None = None) -> ModelRelease:
     with Session(engine) as session:
         return RegisterRelease(SqlAlchemyModelCatalog(session)).execute(config or CONFIG)
 
 
 def submit(session: Session, release_id: UUID, requested_by: UUID | None = None,
-           parameters: object = None) -> QueuedRun:
+           parameters: object = None, reuse: bool = True) -> QueuedRun:
     return SubmitRun(SqlAlchemyModelCatalog(session), SqlAlchemyRunSubmissions(session)).execute(
-        release_id, PARAMETERS if parameters is None else parameters, requested_by,
+        release_id, PARAMETERS if parameters is None else parameters, requested_by, reuse=reuse,
     )
 
 

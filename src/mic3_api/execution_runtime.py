@@ -18,7 +18,8 @@ def run_with_execution(database, consumer_factory, settings, stop, accept_loop):
                                       renderer, settings.execution_namespace)
         inventory = S3ArtifactInventory.connect(settings)
         coordinator = ReconcileExecutions(SqlAlchemyExecutions(database.engine), jobs,
-            VerifyOutputs(inventory), settings.execution_namespace, settings.execution_capacity)
+            VerifyOutputs(inventory), settings.execution_namespace, settings.execution_capacity,
+            inventory=inventory)
         def supervised(function, *args):
             try:
                 return function(*args)

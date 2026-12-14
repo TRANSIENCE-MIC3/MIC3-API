@@ -21,7 +21,7 @@ class SqlAlchemyAcceptanceTransaction:
         self._row = row
         self._release = release
         self.run = RunForAcceptance(row.id, row.parameters, row.fingerprint, row.status,
-                                    row.accepted_at, row.failure_code)
+                                    row.accepted_at, row.failure_code, row.fingerprint_payload)
 
     def load_release(self) -> ReleaseDefinition:
         return load_release_definition(self._session, self._release)

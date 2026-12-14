@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from mic3_api.application.models.catalog import ModelError, RegisterRelease
-from mic3_api.application.runs.fingerprint import matches_fingerprint
+from mic3_api.application.runs.fingerprint import matches_payload
 from mic3_api.application.runs.status import RunStatus
 from mic3_api.application.runs.submission import SubmitRun
 from mic3_api.infrastructure.model_jobs import model_job_values
@@ -26,6 +26,8 @@ def add_run_commands(commands) -> None:
     submit.add_argument("--release-id", type=UUID, required=True)
     submit.add_argument("--parameters", type=Path, required=True)
     submit.add_argument("--requested-by", type=UUID)
+    submit.add_argument("--no-reuse", dest="reuse", action="store_false",
+                        help="Never return a stored result; a running identical Job may still be shared")
     values = commands.add_parser("model-job-values", help="Export catalog execution as Helm Job values")
     values.add_argument("--run-id", type=UUID, required=True)
     show = commands.add_parser("show-run", help="Inspect a persisted run and outbox publication state")
@@ -51,14 +53,15 @@ def execute_run_command(args: argparse.Namespace, session: Session) -> dict:
                 "image_digest": release.definition.image_digest}
     if args.command == "submit-run":
         return asdict(SubmitRun(catalog, SqlAlchemyRunSubmissions(session)).execute(
-            args.release_id, read_json(args.parameters), args.requested_by,
+            args.release_id, read_json(args.parameters), args.requested_by, reuse=args.reuse,
         ))
     if args.command == "model-job-values":
         run = inspection.show(args.run_id)
         release = catalog.get_release(run["model_release_id"])
         if run["status"] != RunStatus.QUEUED:
             raise ModelError("Only queued runs can be exported; retry by submitting a new run.")
-        if not matches_fingerprint(release.definition, run["parameters"], run["fingerprint"]):
+        if not matches_payload(release.definition, run["parameters"], run["fingerprint_payload"],
+                               run["fingerprint"]):
             raise ModelError("Catalog execution has changed; submit a new run before exporting Job values.")
-        return model_job_values(release.definition, run["parameters"], args.run_id)
+        return model_job_values(release.definition, run["parameters"], args.run_id, run["fingerprint"])
     return inspection.show(args.run_id)

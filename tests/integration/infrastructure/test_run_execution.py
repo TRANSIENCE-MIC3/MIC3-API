@@ -12,21 +12,22 @@ from mic3_api.application.runs.execution import Artifact, ReconcileExecutions
 from mic3_api.infrastructure.persistence.execution import OutboxEvent, Run, RunArtifact
 from mic3_api.infrastructure.persistence.run_execution import SqlAlchemyExecutions
 from tests.catalog_data import CONFIG, PARAMETERS
-from tests.integration.factories import accept, queued_run
+from tests.integration.factories import accept, other_image_config, queued_run
 
 
 def claim(store):
     return ReconcileExecutions(store, jobs=None, outputs=None, namespace="test", capacity=1).claim_next()
 
 
-def accepted(engine):
-    run = queued_run(engine)
+def accepted(engine, config=None):
+    run = queued_run(engine, config)
     accept(engine, run.id)
     return run.id
 
 
 def test_claim_capacity_locks_and_terminal_idempotency(migrated_engine):
-    first, second = accepted(migrated_engine), accepted(migrated_engine)
+    # Different computations: identical ones would share the first Job instead.
+    first, second = accepted(migrated_engine), accepted(migrated_engine, other_image_config())
     store = SqlAlchemyExecutions(migrated_engine)
     with ThreadPoolExecutor(2) as pool:
         claimed = list(pool.map(lambda _: claim(store), range(2)))

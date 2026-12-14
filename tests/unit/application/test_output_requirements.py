@@ -13,15 +13,14 @@ from mic3_api.application.runs.fingerprint import fingerprint
 from tests.catalog_data import CONFIG, MODE, PARAMETERS, release_definition as definition
 
 
-def test_output_requirements_preserve_legacy_fingerprint_and_roundtrip():
+def test_output_requirements_stay_outside_the_fingerprint_and_roundtrip():
     original = definition(CONFIG)
-    legacy_payload = {
-        "model_id": CONFIG["model_id"], "image_digest": CONFIG["image_digest"],
-        "execution_definition": CONFIG["execution_definition"]["modes"][MODE],
-        "parameters": PARAMETERS,
+    payload = {
+        "v": 2, "image": "sha256:" + CONFIG["image_digest"].split("@sha256:")[1],
+        "run": CONFIG["execution_definition"]["modes"][MODE], "inputs": {},
     }
-    expected = sha256(json.dumps(legacy_payload, sort_keys=True, separators=(",", ":"),
-                                ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+    expected = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                                 ensure_ascii=False, allow_nan=False).encode()).hexdigest()
     assert fingerprint(original, PARAMETERS) == expected
     for paths in ([], ["export/b.csv", "export/a.csv"]):
         config = deepcopy(CONFIG)

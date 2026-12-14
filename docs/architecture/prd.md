@@ -101,7 +101,7 @@ image does not create another release. New image references create new releases.
 Registration does not implicitly delete runs, events or artifacts. Operators must
 remove incompatible old runs/outputs when changing catalog behavior; old run
 fingerprints are not recomputed. This deliberately does not promise historical
-replay after editing a release. Acceptance recomputes the saved fingerprint and
+replay after editing a release. Acceptance compares the saved payload with the release and
 marks incompatible queued runs failed with `execution_definition_changed`.
 Dispatch rechecks compatibility too. Historical records are not
 silently migrated or resubmitted.
@@ -110,7 +110,7 @@ silently migrated or resubmitted.
 fallback. PostgreSQL is authoritative after explicit registration. The
 `model-job-values --run-id` operator command reads a persisted queued run and
 its catalog invocation and exports values for the manual Job chart. It rejects
-changed execution definitions whose fingerprint no longer matches the run.
+changed execution definitions whose resolved payload no longer matches the run.
 Separate model Helm values are no longer maintained. An example request lives under the integration's
 `examples` directory and is not used to drive tests or runtime validation.
 The public `GET /models` endpoint exposes each release's parameter metadata,
@@ -224,23 +224,47 @@ may retain diagnostics longer, within explicit limits.
 ## Shared result reuse and optional Redis
 
 Persisting a result makes it retrievable; reuse avoids another equivalent model
-execution. Implement reuse once in the platform, with integrations supplying validated,
-normalized model inputs. Initially fingerprints hash canonical JSON containing
-the model ID, digest-pinned image, selected invocation and effective
-parameters. Keys are sorted, separators fixed and non-finite numbers rejected.
-Release UUIDs, requester and timestamps are excluded. A
-non-unique PostgreSQL index supports later lookup; it does not prevent duplicate runs.
-No integration/parameter/fingerprint version columns are needed initially.
-Changing fingerprint rules later requires explicit invalidation or migration.
-EU-MFA's bundled inputs are covered by the image digest. External input content
-identities and relevant seeds must be included when such inputs are introduced;
-changing external data or stochastic behavior must not silently reuse stale results.
+execution. Implement reuse once in the platform. A release mode is a template: it
+resolves, with the effective parameters, into a *resolved run* (image, invocation,
+inputs). Only the resolved run is hashed, so model templates may change shape (other
+entry points, configuration files, inputs) without changing the fingerprint rules.
+Fingerprint v2 hashes canonical JSON `{"v": 2, "image": "sha256:<hex>", "run":
+<invocation>, "inputs": {}}`. Keys are sorted, separators fixed and non-finite numbers
+rejected. The image is its content digest without the registry location. Mode labels,
+model and release IDs, requester, timestamps, limits and output checks are excluded,
+so two labels that resolve to the same run share results. Runs store the payload
+(`runs.fingerprint_payload`); acceptance and dispatch compare it with what the
+release resolves to now instead of recomputing the hash. Version-1 runs have no
+payload and are never reused. EU-MFA's bundled inputs are covered by the image
+digest. External input content identities and relevant seeds must be included in
+`inputs` when such inputs are introduced; changing external data or stochastic
+behavior must not silently reuse stale results.
 
-The initial planned reuse policy shares qualified bundled-data results across all
+Reuse is decided when the execution loop claims the oldest accepted run, not at
+acceptance, because only the execution side can list stored files. Claims are
+serialized by one advisory lock. In order:
+
+1. A run whose stored payload no longer matches its release fails with
+   `execution_definition_changed`.
+2. Unless the request set `"reuse": false`, a succeeded executor run with the same
+   fingerprint whose recorded files all still exist with their recorded sizes is
+   reused: the run succeeds immediately with `reused_from_run_id` set, no Job and
+   no copied files. Missing files skip that source; operators delete whole run
+   prefixes by hand. This needs no capacity slot.
+3. A running executor with the same fingerprint is attached to: the run becomes
+   `running` with `reused_from_run_id` set and ends with the executor's outcome and
+   failure code. Attached runs take no capacity. `reuse: false` runs attach too,
+   since a running Job is a fresh execution; each fingerprint has at most one
+   running executor (a partial unique index backs this).
+4. Otherwise the run starts its own Job when capacity allows.
+
+Failed runs are never reused. Reads of a run with `reused_from_run_id` show the
+source run's files.
+
+The reuse policy shares qualified bundled-data results across all
 visitors, including anonymous visitors. `requested_by` is attribution, not an
 access policy. Future private inputs/results require visibility and authorization
-at both lookup and download boundaries. Actual reuse is deferred until after
-Kafka and durable artifact tracking; S3 stores files while PostgreSQL identifies
+at both lookup and download boundaries. S3 stores files while PostgreSQL identifies
 matching computations. A matching fingerprint alone does not prove usable outputs.
 
 - Return an equivalent successful result only when its artifacts remain available

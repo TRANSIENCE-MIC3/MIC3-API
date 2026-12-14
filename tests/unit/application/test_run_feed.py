@@ -12,7 +12,7 @@ from mic3_api.application.runs.queries import RunDetail
 
 
 def run(owner):
-    return RunDetail(uuid4(), uuid4(), owner, {}, "queued", datetime.now(timezone.utc), None, None, None, None, ())
+    return RunDetail(uuid4(), uuid4(), owner, {}, "queued", datetime.now(timezone.utc), None, None, None, None, None, ())
 
 
 def test_fanout_bounds_coalescing_and_failure():

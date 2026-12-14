@@ -6,7 +6,7 @@ from sqlalchemy import or_, select, text
 from mic3_api.application.runs.queries import RunDetail
 from mic3_api.application.runs.status import ACTIVE_STATUSES, TERMINAL_STATUSES
 from mic3_api.infrastructure.database import DatabaseGateway
-from mic3_api.infrastructure.persistence.execution import Run, RunArtifact
+from mic3_api.infrastructure.persistence.execution import Run, RunArtifact, artifact_owner
 from mic3_api.infrastructure.persistence.mappers import run_detail
 from mic3_api.infrastructure.persistence.run_queries import SqlAlchemyRunQueries
 from mic3_api.infrastructure.persistence.users import User
@@ -34,7 +34,7 @@ class SqlAlchemyRunFeed:
                 Run.requested_by == user_id, Run.status.in_(TERMINAL_STATUSES),
             ).order_by(Run.created_at.desc(), Run.id.desc()).limit(SNAPSHOT_TERMINAL_RUNS)
             rows = session.execute(
-                select(Run, RunArtifact).outerjoin(RunArtifact, RunArtifact.run_id == Run.id)
+                select(Run, RunArtifact).outerjoin(RunArtifact, RunArtifact.run_id == artifact_owner())
                 .where(Run.requested_by == user_id,
                        or_(Run.status.in_(ACTIVE_STATUSES), Run.id.in_(terminal)))
                 .order_by(Run.created_at.desc(), Run.id.desc(), RunArtifact.object_key)

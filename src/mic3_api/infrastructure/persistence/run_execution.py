@@ -8,13 +8,17 @@ from sqlalchemy import Engine, func, select, text
 from sqlalchemy.orm import Session
 
 from mic3_api.application.models.catalog import ReleaseDefinition
-from mic3_api.application.runs.execution import Artifact, ExecutionFailure, ExecutionWork
+from mic3_api.application.runs.execution import (
+    Artifact, ExecutionFailure, ExecutionWork, ReuseSource, output_prefix,
+)
 from mic3_api.application.runs.status import RunStatus
-from mic3_api.infrastructure.persistence.execution import ModelReleaseRow, Run
+from mic3_api.infrastructure.persistence.execution import ModelReleaseRow, Run, RunArtifact
 from mic3_api.infrastructure.persistence.mappers import load_release_definition
 from mic3_api.infrastructure.persistence.run_outcomes import finish_row
 
 CAPACITY_LOCK = 7523190401
+# Runs that own a Job; attached runs (reused_from_run_id set) never do.
+EXECUTOR = Run.reused_from_run_id.is_(None)
 
 
 def _locked_run(session: Session, run_id: UUID) -> Run:
@@ -30,11 +34,11 @@ class SqlAlchemyExecutionRecord:
     def load(self) -> ExecutionWork | None:
         with self.session.begin():
             row = self.session.get(Run, self.run_id, populate_existing=True)
-            if row is None or row.status != RunStatus.RUNNING:
+            if row is None or row.status != RunStatus.RUNNING or row.reused_from_run_id is not None:
                 return None
             release = self.session.get(ModelReleaseRow, row.model_release_id)
             return ExecutionWork(row.id, load_release_definition(self.session, release), row.parameters,
-                                 row.fingerprint, row.job_namespace, row.job_uid)
+                                 row.fingerprint, row.job_namespace, row.job_uid, row.fingerprint_payload)
 
     def save_job_uid(self, uid: str) -> None:
         with self.session.begin():
@@ -70,8 +74,56 @@ class SqlAlchemyClaim:
     def fingerprint(self) -> str:
         return self._row.fingerprint
 
+    @property
+    def fingerprint_payload(self) -> dict | None:
+        return self._row.fingerprint_payload
+
+    @property
+    def reuse_requested(self) -> bool:
+        return self._row.reuse_requested
+
     def load_release(self) -> ReleaseDefinition:
         return load_release_definition(self._session, self._release)
+
+    def reuse_sources(self) -> list[ReuseSource]:
+        sources = self._session.execute(
+            select(Run.id, ModelReleaseRow.model_id, ModelReleaseRow.image_digest)
+            .join(ModelReleaseRow, ModelReleaseRow.id == Run.model_release_id)
+            .where(Run.fingerprint == self._row.fingerprint, Run.status == RunStatus.SUCCEEDED,
+                   EXECUTOR, Run.fingerprint_payload.is_not(None))
+            .order_by(Run.finished_at.desc(), Run.id.desc())
+        ).all()
+        artifacts: dict[UUID, dict[str, int]] = {source.id: {} for source in sources}
+        if artifacts:
+            for artifact in self._session.scalars(
+                    select(RunArtifact).where(RunArtifact.run_id.in_(list(artifacts)))):
+                artifacts[artifact.run_id][artifact.object_key] = artifact.size_bytes
+        return [ReuseSource(source.id, output_prefix(source.model_id, source.image_digest, source.id),
+                            artifacts[source.id]) for source in sources]
+
+    def running_executor(self) -> UUID | None:
+        # Locked so it cannot finish before this attachment commits; finish_row then
+        # sees the attached run. Lock order (queued run, then executor) cannot cycle
+        # with finish_row (executor, then its running followers).
+        return self._session.scalar(
+            select(Run.id).where(Run.fingerprint == self._row.fingerprint,
+                                 Run.status == RunStatus.RUNNING, EXECUTOR)
+            .with_for_update()
+        )
+
+    def running_count(self) -> int:
+        return self._session.scalar(
+            select(func.count()).select_from(Run).where(Run.status == RunStatus.RUNNING, EXECUTOR))
+
+    def finish_reused(self, source_id: UUID) -> None:
+        # Files stay with the source; reads resolve them through reused_from_run_id.
+        self._row.reused_from_run_id = source_id
+        finish_row(self._session, self._row, None)
+
+    def attach(self, executor_id: UUID) -> None:
+        self._row.reused_from_run_id = executor_id
+        self._row.status = RunStatus.RUNNING
+        self._row.dispatch_started_at = datetime.now(timezone.utc)
 
     def start(self) -> None:
         self._row.status = RunStatus.RUNNING
@@ -88,20 +140,17 @@ class SqlAlchemyExecutions:
 
     def running_ids(self) -> list[UUID]:
         with Session(self.engine) as session:
-            return list(session.scalars(select(Run.id).where(Run.status == RunStatus.RUNNING)
+            return list(session.scalars(select(Run.id).where(Run.status == RunStatus.RUNNING, EXECUTOR)
                                         .order_by(Run.created_at, Run.id)))
 
     @contextmanager
-    def claim(self, namespace: str, capacity: int) -> Iterator[SqlAlchemyClaim | None]:
+    def claim(self, namespace: str) -> Iterator[SqlAlchemyClaim | None]:
         with Session(self.engine) as session, session.begin():
+            # Serializes every claim, so reuse and attachment decisions never race.
             session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": CAPACITY_LOCK})
-            running = select(func.count()).select_from(Run).where(Run.status == RunStatus.RUNNING)
-            if session.scalar(running) >= capacity:
-                yield None
-                return
             candidate = session.execute(
                 select(Run.id, Run.model_release_id)
-                .where(Run.status == RunStatus.QUEUED, Run.accepted_at.is_not(None))
+                .where(Run.status == RunStatus.QUEUED, Run.accepted_at.is_not(None), EXECUTOR)
                 .order_by(Run.created_at, Run.id).limit(1)
             ).first()
             if candidate is None:

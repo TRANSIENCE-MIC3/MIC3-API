@@ -5,7 +5,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from mic3_api.application.runs.queries import RunDetail, RunSummary
-from mic3_api.infrastructure.persistence.execution import Run, RunArtifact
+from mic3_api.infrastructure.persistence.execution import Run, RunArtifact, artifact_owner
 from mic3_api.infrastructure.persistence.mappers import run_detail, run_summary
 
 
@@ -21,7 +21,7 @@ class SqlAlchemyRunQueries:
                                       {"timeout": str(self._statement_timeout_ms)})
             # One statement observes state and artifacts at the same MVCC snapshot.
             rows = self._session.execute(
-                select(Run, RunArtifact).outerjoin(RunArtifact, RunArtifact.run_id == Run.id)
+                select(Run, RunArtifact).outerjoin(RunArtifact, RunArtifact.run_id == artifact_owner())
                 .where(Run.id == run_id).order_by(RunArtifact.object_key)
                 .execution_options(populate_existing=True)
             ).all()

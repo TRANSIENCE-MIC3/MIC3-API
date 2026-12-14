@@ -59,7 +59,7 @@ def test_complete_local_execution_and_recovery():
     def submit(release_id, mode):
         params = evidence / 'parameters.json'
         params.write_text(json.dumps({'mode':mode}))
-        return json.loads(cli('mic3_api.cli','submit-run','--release-id',release_id,'--parameters',str(params)))['id']
+        return json.loads(cli('mic3_api.cli','submit-run','--release-id',release_id,'--parameters',str(params),'--no-reuse'))['id']
 
     def inspect_run(run_id):
         return json.loads(cli('mic3_api.cli','show-run','--run-id',run_id))

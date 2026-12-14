@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Text, Uuid, func, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Text, Uuid, func, text, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -37,7 +37,14 @@ class Run(Base):
         CheckConstraint("jsonb_typeof(parameters) = 'object'", name="parameters_object"),
         CheckConstraint("fingerprint ~ '^[0-9a-f]{64}$'", name="fingerprint_sha256"),
         CheckConstraint("status IN ('queued', 'running', 'succeeded', 'failed')", name="status"),
-        Index("ix_runs_fingerprint", "fingerprint"),
+        CheckConstraint("fingerprint_payload IS NULL OR jsonb_typeof(fingerprint_payload) = 'object'",
+                        name="payload_object"),
+        CheckConstraint("reused_from_run_id <> id", name="reuse_not_self"),
+        Index("ix_runs_reusable", "fingerprint", "finished_at",
+              postgresql_where=text("status = 'succeeded' AND reused_from_run_id IS NULL")),
+        Index("ux_runs_one_executor", "fingerprint", unique=True,
+              postgresql_where=text("status = 'running' AND reused_from_run_id IS NULL")),
+        Index("ix_runs_followers", "reused_from_run_id", postgresql_where=text("reused_from_run_id IS NOT NULL")),
         Index("ix_runs_dispatch", "created_at", "id", postgresql_where=text("accepted_at IS NOT NULL AND status IN ('queued', 'running')")),
         Index("ix_runs_requested_by_created_at", "requested_by", "created_at"),
     )
@@ -47,6 +54,10 @@ class Run(Base):
     requested_by: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="RESTRICT"))
     parameters: Mapped[dict] = mapped_column(JSONB)
     fingerprint: Mapped[str] = mapped_column(Text)
+    fingerprint_payload: Mapped[dict | None] = mapped_column(JSONB)
+    reuse_requested: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    # Set when this run uses another (executor) run's results instead of its own Job.
+    reused_from_run_id: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("runs.id", ondelete="RESTRICT"))
     status: Mapped[str] = mapped_column(Text)
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failure_code: Mapped[str | None] = mapped_column(Text)
@@ -55,6 +66,11 @@ class Run(Base):
     job_namespace: Mapped[str | None] = mapped_column(Text)
     job_uid: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+def artifact_owner():
+    """The run whose artifact rows a run exposes: its source when it reused one."""
+    return func.coalesce(Run.reused_from_run_id, Run.id)
 
 
 class RunArtifact(Base):

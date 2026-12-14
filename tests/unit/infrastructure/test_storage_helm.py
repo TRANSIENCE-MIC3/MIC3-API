@@ -26,7 +26,7 @@ def render(chart, *args, mode=MODE):
     if chart == "model-run":
         definition = ReleaseDefinition(CONFIG["model_id"], CONFIG["display_name"], CONFIG["image_digest"],
                                        ExecutionDefinition.from_dict(CONFIG["execution_definition"]))
-        values = json.dumps(model_job_values(definition, {"mode": mode}, RUN_ID))
+        values = json.dumps(model_job_values(definition, {"mode": mode}, RUN_ID, "a" * 64))
         args = ("-f", "-", *args)
     result = subprocess.run(
         [HELM, "template", "example-run", str(ROOT / "deploy/helm" / chart), *args],

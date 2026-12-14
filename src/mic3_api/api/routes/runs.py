@@ -29,7 +29,8 @@ def submit_run(body: SubmitRunRequest, response: Response, current_user: UserDep
                submit: Annotated[SubmitRun, Depends(get_submit_run)]) -> SubmittedRunResponse:
     """Commit queued work; execution proceeds asynchronously through the outbox."""
     # Ownership comes only from the resolved, active identity, never from the body.
-    run = submit.execute(body.model_release_id, body.parameters, requested_by=current_user.id)
+    run = submit.execute(body.model_release_id, body.parameters, requested_by=current_user.id,
+                         reuse=body.reuse)
     response.headers["Location"] = f"/runs/{run.id}"
     return SubmittedRunResponse(id=run.id, model_release_id=run.model_release_id,
                                 parameters=run.parameters, status=str(run.status))

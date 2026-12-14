@@ -25,6 +25,8 @@ class RunSummary:
     dispatch_started_at: datetime | None
     finished_at: datetime | None
     failure_code: str | None
+    # Set when the results belong to another run with the same fingerprint.
+    reused_from_run_id: UUID | None
 
 
 @dataclass(frozen=True)

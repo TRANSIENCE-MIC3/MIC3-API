@@ -105,6 +105,20 @@ def test_lifecycle_and_safe_artifact_metadata(client, owner, release, migrated_e
     assert not {"events", "fingerprint", "job_uid", "job_namespace"} & result.keys()
 
 
+def test_reuse_flag_is_stored_outside_parameters(client, owner, release, migrated_engine):
+    body = request_body(release)
+    default, forced = client.post("/runs", json=body), client.post("/runs", json=dict(body, reuse=False))
+    assert default.status_code == forced.status_code == 202
+    assert forced.json()["parameters"] == PARAMETERS
+    for invalid in [dict(body, reuse=[True]), dict(body, parameters=dict(PARAMETERS, reuse=False))]:
+        assert client.post("/runs", json=invalid).status_code == 422
+    with Session(migrated_engine) as session:
+        assert session.get(Run, UUID(default.json()["id"])).reuse_requested is True
+        forced_row = session.get(Run, UUID(forced.json()["id"]))
+        assert forced_row.reuse_requested is False and forced_row.fingerprint_payload["v"] == 2
+    assert client.get(f"/runs/{forced.json()['id']}").json()["reused_from_run_id"] is None
+
+
 def test_validation_and_inactive_account(client, owner, release, migrated_engine):
     body = request_body(release)
     for invalid in [dict(body, requested_by=str(owner)), dict(body, command=["shell"]),
@@ -130,7 +144,11 @@ def test_limits_cli_bypass_and_terminal_capacity(client, owner, release, migrate
     assert client.post("/runs", json=body).status_code == 429
     grant(migrated_engine, owner)
     with Session(migrated_engine) as session, session.begin():
-        session.execute(update(Run).values(status="running"))
+        # Identical running work is one executor plus runs attached to it.
+        executor = session.scalar(select(Run.id).order_by(Run.created_at, Run.id).limit(1))
+        session.execute(update(Run).where(Run.id != executor).values(
+            status="running", reused_from_run_id=executor))
+        session.execute(update(Run).where(Run.id == executor).values(status="running"))
     assert client.post("/runs", json=body).status_code == 429
     with Session(migrated_engine) as session:
         submit(session, release.id, owner)  # CLI bypasses the per-user cap.

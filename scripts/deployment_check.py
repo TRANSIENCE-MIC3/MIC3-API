@@ -26,7 +26,7 @@ def register_and_submit(session, image):
             'working_directory': '/tmp', 'output_directory': '/outputs',
             'required_outputs': ['result.txt']}}}}
     release = RegisterRelease(catalog).execute(definition)
-    run = SubmitRun(catalog, SqlAlchemyRunSubmissions(session)).execute(release.id, {'mode': 'check'})
+    run = SubmitRun(catalog, SqlAlchemyRunSubmissions(session)).execute(release.id, {'mode': 'check'}, reuse=False)
     print(json.dumps({'run_id': str(run.id)}), flush=True)
     return run.id
 

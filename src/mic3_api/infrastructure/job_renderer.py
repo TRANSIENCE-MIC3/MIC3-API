@@ -19,7 +19,8 @@ class HelmJobRenderer:
             args += ["-f", str(self.values_file)]
         args += ["-f", "-"]
         try:
-            result = subprocess.run(args, input=json.dumps(model_job_values(work.release, work.parameters, work.id)),
+            result = subprocess.run(args, input=json.dumps(model_job_values(
+                work.release, work.parameters, work.id, work.fingerprint)),
                                     text=True, capture_output=True, timeout=15, check=True)
             documents = list(yaml.safe_load_all(result.stdout))
         except (OSError, subprocess.SubprocessError, yaml.YAMLError) as exc:

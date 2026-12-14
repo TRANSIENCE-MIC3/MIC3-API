@@ -14,6 +14,8 @@ class SubmitRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     model_release_id: UUID
     parameters: dict
+    # Outside parameters: reuse policy is not part of the computation.
+    reuse: bool = True
 
 
 class SubmittedRunResponse(BaseModel):
@@ -34,6 +36,7 @@ class RunSummaryResponse(BaseModel):
     dispatch_started_at: datetime | None
     finished_at: datetime | None
     failure_code: str | None
+    reused_from_run_id: UUID | None
 
     @classmethod
     def from_summary(cls, run: RunSummary) -> "RunSummaryResponse":
