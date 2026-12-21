@@ -11,6 +11,10 @@ reader:
   enabled: false
   secret: mic3-artifact-reader-credentials
   policyName: mic3-artifact-read
+apiReader:
+  enabled: false
+  secret: mic3-artifact-api-reader-credentials
+  policyName: mic3-artifact-api-read
 persistence:
   storageClass: standard
   size: 5Gi

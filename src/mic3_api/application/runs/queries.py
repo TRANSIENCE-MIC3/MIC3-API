@@ -1,6 +1,7 @@
 """Authorized, materialized run snapshots shared by HTTP and streaming."""
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Protocol
 from uuid import UUID
 
@@ -31,8 +32,14 @@ class RunSummary:
 
 @dataclass(frozen=True)
 class RunFile:
-    name: str
+    id: UUID
+    bucket: str
+    object_key: str
     size_bytes: int
+
+    @property
+    def name(self) -> str:
+        return PurePosixPath(self.object_key).name
 
 
 @dataclass(frozen=True)

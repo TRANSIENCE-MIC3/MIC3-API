@@ -6,16 +6,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # MIC3 platform architecture
 
-MIC3 will provide a common API to request, track, reuse, and retrieve results
-from independent scientific models. This document records intended architecture;
-[local project status](../../PROJECT_STATUS.md) (Git-ignored) owns implementation order and evidence.
-The model catalog, EU-MFA parameter validation and atomic run/outbox submission
-are implemented, together with Kafka, outbox publication, database-backed run
-acceptance and an execution worker. Kubernetes execution and artifact persistence
-are deployed locally and on EOSC. Authenticated API submission and a personal SSE feed are implemented;
-shared-result reuse remains deferred.
-Artifacts use Helm-managed AIStor and MinIO Client copy; broader operational
-qualification remains open. See local project status for evidence and next steps.
+MIC3 provides a common API to request, track, reuse and retrieve results
+from independent scientific models.
 
 ## Components and boundaries
 
@@ -197,7 +189,7 @@ sequenceDiagram
     Worker->>Jobs: Allow cleanup after required collection
 ```
 
-One run represents one execution. A failed execution marks that run failed;
+Each execution has one executor run and can serve multiple submissions. A failed execution marks that run failed;
 retrying submits a new run ID, even for identical inputs. Partial uploads stay
 under the failed run prefix and cannot satisfy result lookup. No resumption or
 multiple-attempt lifecycle is planned initially. Manual Job export does not
@@ -221,7 +213,7 @@ Choose cleanup/retention periods against throughput and object/storage quotas;
 retaining every completed Job for a day is not a universal default. Failed runs
 may retain diagnostics longer, within explicit limits.
 
-## Shared result reuse and optional Redis
+## Shared result reuse and downloads
 
 Persisting a result makes it retrievable; reuse avoids another equivalent model
 execution. Implement reuse once in the platform. A release mode is a template: it
@@ -261,27 +253,15 @@ serialized by one advisory lock. In order:
 Failed runs are never reused. Reads of a run with `reused_from_run_id` show the
 source run's files.
 
-The reuse policy shares qualified bundled-data results across all
-visitors, including anonymous visitors. `requested_by` is attribution, not an
-access policy. Future private inputs/results require visibility and authorization
-at both lookup and download boundaries. S3 stores files while PostgreSQL identifies
-matching computations. A matching fingerprint alone does not prove usable outputs.
+Bundled-data results can be reused across users. The API authorizes the owner
+of the requested run or an active admin. It resolves files through the executor
+and accepts only artifact UUIDs recorded for that run. Reuse grants no access to
+the executor's own run record. Private inputs would require scoped reuse.
 
-- Return an equivalent successful result only when its artifacts remain available
-  and the requester is authorized to access it.
-- Reference equivalent queued/running work where permitted. Enforce duplicate
-  prevention atomically in PostgreSQL, including concurrent submissions.
-- Failed runs and expired/missing outputs cannot satisfy a successful-result lookup.
-  Artifact retention and fingerprint invalidation are explicit lifecycle behavior.
-- Keep result lookup behind a focused application boundary, separate from routes
-  and integrations. Initially use indexed PostgreSQL lookups and persistent artifacts.
-
-Redis may later cache fingerprint-to-run lookups, summaries/parsed views, or serve
-distributed rate limiting when justified. It does not replace Kafka, PostgreSQL,
-or output storage. Disposable result-cache misses fall back to durable data;
-authorization and execution correctness must not depend on cache availability.
-Adding Redis still requires invalidation, expiry, memory/failure policies, and
-tests. Do not introduce an unused generic cache framework now.
+PostgreSQL assigns each file a stable UUID while retaining the composite key.
+The API streams successful results from a private bucket with a dedicated
+GetObject identity. ZIP downloads check all sizes first and read one object at
+a time. Recorded results are retained indefinitely.
 
 ## Personal run notifications
 

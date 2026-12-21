@@ -1,5 +1,4 @@
 """HTTP shapes for runs, shared by the REST routes and the SSE stream."""
-from dataclasses import asdict
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -44,6 +43,8 @@ class RunSummaryResponse(BaseModel):
 
 
 class RunFileResponse(BaseModel):
+    id: UUID
+    download_url: str | None
     name: str
     size_bytes: int
 
@@ -53,7 +54,12 @@ class RunDetailResponse(RunSummaryResponse):
 
     @classmethod
     def from_detail(cls, run: RunDetail) -> "RunDetailResponse":
-        return cls(**asdict(run))
+        base = f"/runs/{run.id}/artifacts"
+        files = [RunFileResponse(
+            id=file.id, name=file.name, size_bytes=file.size_bytes,
+            download_url=f"{base}/{file.id}" if run.status == RunStatus.SUCCEEDED else None,
+        ) for file in run.artifacts]
+        return cls(**RunSummaryResponse.from_summary(run).model_dump(), artifacts=files)
 
 
 class RunListResponse(BaseModel):

@@ -7,6 +7,8 @@ data:
     {{- .Files.Get "files/bootstrap.sh" | nindent 4 }}
   upload-policy.json: |
     {{- tpl (.Files.Get "files/upload-policy.json") . | nindent 4 }}
+  api-read-policy.json: |
+    {{- tpl (.Files.Get "files/api-read-policy.json") . | nindent 4 }}
   read-policy.json: |
     {{- tpl (.Files.Get "files/read-policy.json") . | nindent 4 }}
 ---
@@ -39,6 +41,15 @@ spec:
           imagePullPolicy: IfNotPresent
           command: [/bin/sh, /bootstrap/bootstrap.sh]
           env:
+            {{- if .Values.apiReader.enabled }}
+            - name: API_READER_ACCESS_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.apiReader.secret }}, key: AWS_ACCESS_KEY_ID}
+            - name: API_READER_SECRET_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.apiReader.secret }}, key: AWS_SECRET_ACCESS_KEY}
+            - {name: API_READER_POLICY_NAME, value: {{ .Values.apiReader.policyName | quote }}}
+            {{- end }}
             {{- if .Values.reader.enabled }}
             - name: READER_ACCESS_KEY
               valueFrom:

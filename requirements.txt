@@ -1,5 +1,5 @@
 alembic>=1.17,<2.0
-fastapi>=0.115,<1.0
+fastapi>=0.118,<1.0
 pydantic-settings>=2.7,<3.0
 psycopg[binary]>=3.3,<4.0
 PyJWT[crypto]==2.14.0

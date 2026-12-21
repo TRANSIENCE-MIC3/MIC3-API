@@ -78,6 +78,7 @@ class RunArtifact(Base):
     __table_args__ = (CheckConstraint("size_bytes >= 0", name="artifact_size_nonnegative"),)
     run_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("runs.id", ondelete="RESTRICT"), primary_key=True)
     object_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    id: Mapped[UUID] = mapped_column(Uuid, unique=True, server_default=text("gen_random_uuid()"))
     bucket: Mapped[str] = mapped_column(Text)
     size_bytes: Mapped[int] = mapped_column(BigInteger)
 

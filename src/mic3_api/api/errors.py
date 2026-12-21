@@ -6,11 +6,12 @@ from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from mic3_api.application.errors import AccessDenied, InvalidInput, LimitExceeded, NotFound
+from mic3_api.application.errors import AccessDenied, InvalidInput, LimitExceeded, NotFound, StorageUnavailable
 
 logger = logging.getLogger(__name__)
 
 STATUS_BY_CATEGORY: dict[type[Exception], int] = {
+    StorageUnavailable: status.HTTP_503_SERVICE_UNAVAILABLE,
     NotFound: status.HTTP_404_NOT_FOUND,
     AccessDenied: status.HTTP_403_FORBIDDEN,
     LimitExceeded: status.HTTP_429_TOO_MANY_REQUESTS,

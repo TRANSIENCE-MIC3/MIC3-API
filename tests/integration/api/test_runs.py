@@ -99,7 +99,13 @@ def test_lifecycle_and_safe_artifact_metadata(client, owner, release, migrated_e
     assert response.status_code == 200
     result = response.json()
     assert result["status"] == state and result["accepted_at"] is not None
-    assert result["artifacts"] == ([{"name": "result.csv", "size_bytes": 123}] if state in ("succeeded", "failed") else [])
+    if state in ("succeeded", "failed"):
+        file, = result["artifacts"]
+        file_id = UUID(file["id"])
+        url = f"/runs/{run.id}/artifacts/{file_id}" if state == "succeeded" else None
+        assert file == {"id": str(file_id), "name": "result.csv", "size_bytes": 123, "download_url": url}
+    else:
+        assert result["artifacts"] == []
     assert result["failure_code"] == ("model_failed" if state == "failed" else None)
     assert "private" not in response.text
     assert not {"events", "fingerprint", "job_uid", "job_namespace"} & result.keys()

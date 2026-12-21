@@ -31,11 +31,9 @@ request fields are rejected; parameters currently support only `mode`.
 Statuses are `queued`, `running`, `succeeded`, and `failed`. `accepted_at` identifies
 worker acceptance while a run can still be queued; `running` begins at dispatch
 intent, before the model process necessarily starts. Detail includes lifecycle
-timestamps, a controlled failure code, and recorded artifact names/sizes. File
-names are basenames and may repeat for different output directories. Metadata
-does not check current storage availability, and failed runs may include collected
-files. Storage locations, download links, cluster identifiers and outbox records
-are not exposed. List items omit artifacts.
+timestamps, failure codes and file metadata. Lists omit files. Identical runs
+can reuse outputs. Submit `"reuse": false` outside `parameters` to skip completed
+results. Equivalent running work can still be shared.
 
 `RUN_MAX_ACTIVE_PER_USER` (default 5) and `RUN_MAX_ACTIVE_GLOBAL` (default 20) bound
 API admission of queued/running work, including work not yet accepted by the
@@ -48,8 +46,7 @@ automatically retry an ambiguous submission response.
 
 Missing/invalid authentication returns `401`, inactive accounts or forbidden
 run access `403`, missing runs/releases `404`, invalid input `422`, and unavailable
-authentication/database dependencies `503`. No schema migration is needed for
-these REST routes. The SSE endpoint below requires migration 0006_run_notifications.
+authentication/database dependencies `503`.
 
 An opt-in smoke test submits **one real buildings execution** and waits for success:
 set `API_BASE_URL`, `OIDC_ACCESS_TOKEN`, `RUN_MODEL_RELEASE_ID`, and
@@ -58,12 +55,33 @@ set `API_BASE_URL`, `OIDC_ACCESS_TOKEN`, `RUN_MODEL_RELEASE_ID`, and
 keep its printed ID for inspection. Run this only against an intended environment
 after release approval.
 
-## Personal SSE feed through Postman
+## Result downloads
 
-Apply `python -m alembic upgrade head` before starting/deploying the new API.
-Migration `0006_run_notifications` adds one security-invoker notification function
-and row triggers on `runs` and `run_artifacts`. It adds no tables, columns, indexes,
-extensions or stored history. Downgrade removes only the triggers/function.
+The release workflow runs `python -m alembic upgrade head` before rollout. Migration
+[`0008_artifact_ids`](../alembic/versions/0008_artifact_ids.py) assigns UUIDs to
+existing and new files. It rewrites and locks `run_artifacts` during migration.
+Downgrading to `0007_run_reuse` discards the UUIDs and invalidates old links.
+
+The OKD API template defaults to `http://mic3-aistor:9000`, `mic3-artifacts` and
+`API_READER_SECRET=mic3-artifact-api-reader-credentials`. The Secret must contain
+`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. For a new storage installation,
+create that Secret with a distinct identity and set `apiReader.enabled=true`
+on the object-storage chart to provision GetObject access. Existing provisioned
+readers need no bootstrap. Locally install `.[downloads]` and set `ARTIFACT_ENDPOINT`,
+`ARTIFACT_BUCKET`, `ARTIFACT_ACCESS_KEY` and `ARTIFACT_SECRET_KEY`.
+
+With the owner or admin bearer token, inspect `GET /runs/{run_id}` in Postman.
+Use **Send and Download** for either request below.
+
+- `GET /runs/{run_id}/artifacts/{artifact_id}` uses the relative `download_url`
+  from the file entry. Names can repeat. Unsuccessful runs have null links.
+- `GET /runs/{run_id}/artifacts/download` streams a ZIP with relative paths.
+
+Reused runs use their own URLs. Missing files return 404 when detected before
+streaming. Storage errors can return 503. Retry interrupted transfers from
+the beginning. Verify a ZIP by comparing its contents to individual downloads.
+
+## Personal SSE feed through Postman
 
 Open `GET {{base_url}}/runs/events` with your Bearer token (optionally set
 `Accept: text/event-stream`). Leave it open and submit runs from another Postman
@@ -198,37 +216,16 @@ with an operator identity and the actual namespace:
 $env:KUBECONFIG = (Resolve-Path deploy/okd/secrets/eosc-kubeconfig).Path
 $namespace = oc config view --minify -o jsonpath='{.contexts[0].context.namespace}'
 oc process --local -f deploy/okd/deployer-template.yaml -p "NAMESPACE=$namespace" -o yaml | oc apply -f -
-python scripts/bootstrap_execution_identity.py --record deploy/okd/secrets/release-0.1.9.json
-python scripts/bootstrap_execution_identity.py --record deploy/okd/secrets/release-0.1.9.json --apply
+$record = "deploy/okd/secrets/release-X.Y.Z.json"  # match the installed release
+python scripts/bootstrap_execution_identity.py --record $record
+python scripts/bootstrap_execution_identity.py --record $record --apply
 ```
 
-The bootstrap verifies **all three live images** against the trusted record before
-annotating publisher/worker metadata, using resource-version checks to reject
-concurrent changes. It does not restart Pods. Replace the record path if the
-current installed release differs. Never relabel an unknown/mixed installation.
-Bootstrap seeds the annotations then releases only its ownership of those three
-fields, leaving their values intact for Helm to adopt. Merely naming an annotation
-writer `helm` is insufficient: Kubernetes distinguishes Update and Apply ownership.
-Preflight uses server-side apply as Helm to detect conflicts before migrations.
-
-If bootstrap was run with the older script and an upgrade reports conflicts with
-`kubectl-annotate` on the three `delivery.mic3.io/*` annotations, wait until the
-Actions run has stopped. With the corrected local script and the record matching
-the **currently installed images**, run:
-
-```powershell
-python scripts/bootstrap_execution_identity.py --record deploy/okd/secrets/release-0.1.9.json --apply --repair-ownership
-```
-
-This revalidates all three live images and removes only the three verified keys'
-bootstrap ownership entries from `managedFields`, guarded by resource version.
-Annotation values, Pod templates, images, unrelated ownership and annotations stay
-unchanged. Unknown owners are rejected; existing Helm Apply ownership is preserved.
-This is a narrowly scoped recovery, not a reset of `managedFields`. If interrupted,
-rerun the command. Do not run concurrent delivery during the handoff. Then rerun the failed
-Actions jobs for the same release: a terminal `failed` Helm revision is retryable.
-No image rebuild, tag change, database downgrade or blanket `--force-conflicts`
-is needed for this one-time repair.
+Bootstrap verifies all three images before annotating the execution workloads.
+Never relabel a mixed installation. For legacy `kubectl-annotate` ownership
+conflicts on the delivery annotations, stop concurrent releases, verify the
+current record and repeat the apply command with `--repair-ownership`. Then
+retry the same release. Avoid blanket ownership overrides.
 
 The deployer can update only named execution resources and the API Deployment.
 Helm Secret storage requires namespace-wide Secret get/list/create/update/delete;
@@ -239,12 +236,7 @@ It receives no cluster-wide, `bind`, or `escalate` grant. Missing resources requ
 operator repair rather than implicit installation. Keep `OPENSHIFT_TOKEN` for the
 existing deployer account; changing its Role does not require replacing its token.
 
-After merging the prepared 0.1.10 release to `master`, push `v0.1.10` using the
-release commands above. Check every stage in the Actions summary and retain its
-diagnostic run ID. Then start a fresh manual workflow run from `master` with
-`release_tag=v0.1.10`: it must reuse the published digests and pass a fresh
-diagnostic run. This is the first live acceptance check; local kind success does
-not establish EOSC deployment or recovery. No new Kafka/storage setup is needed.
+Retain the diagnostic run ID from the Actions summary for troubleshooting.
 
 ## Configuration and recovery
 
@@ -321,8 +313,8 @@ Register [catalog input](../integrations/eu_mfa/release.json) and submit with
 Inspect with `show-run --run-id UUID`. The publisher and worker create Jobs;
 **do not also launch a manual Job for the same run**.
 
-Outputs use `mic3-artifacts/<model>/sha256-<digest>/<run-id>/outputs/`. New runs have
-separate prefixes. Require a successful run, recorded artifacts and a published
+Outputs use `mic3-artifacts/<model>/sha256-<digest>/<run-id>/outputs/`. Reused runs
+reference the original files. Require a successful run, recorded artifacts and a published
 terminal event; inspect scientific outputs separately. Preserve Job diagnostics
 until inspection is complete. Failed runs require a new submission to rerun;
 existing artifacts and historical records are not automatically removed.
@@ -334,8 +326,7 @@ email`, and the configured Keycloak issuer. For EOSC Postman, use client
 `mic3-postman` and callback `https://oauth.pstmn.io/v1/browser-callback`.
 Send the access token to `/users/me`; first login grants only `member`.
 Operator promotion: `python -m mic3_api.cli grant-admin --user-id MIC3_UUID`.
-Never store tokens in Git or run events. Public run-submission endpoints are not
-implemented yet.
+Keep tokens out of Git and run events. Submission requires authentication.
 
 ## Tests
 

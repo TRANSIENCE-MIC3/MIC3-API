@@ -9,6 +9,10 @@ class ApplicationError(Exception):
     """A use case refused the request."""
 
 
+class StorageUnavailable(ApplicationError):
+    """Object storage cannot serve a recorded file."""
+
+
 class NotFound(ApplicationError):
     """The referenced resource does not exist."""
 

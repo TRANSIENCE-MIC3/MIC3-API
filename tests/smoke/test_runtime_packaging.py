@@ -13,7 +13,7 @@ pytestmark = [pytest.mark.smoke, pytest.mark.skipif(
 @pytest.mark.parametrize('role', ['api', 'publisher', 'worker'])
 def test_runtime_dependencies_and_nonroot_filesystem(role):
     image = os.getenv(f'MIC3_{role.upper()}_IMAGE', f'mic3-{role}:packaging-check')
-    modules = {'confluent_kafka': role != 'api', 'kubernetes': role == 'worker', 'boto3': role == 'worker'}
+    modules = {'confluent_kafka': role != 'api', 'kubernetes': role == 'worker', 'boto3': role != 'publisher'}
     code = ('import importlib.util, os, pathlib, shutil; '
             'assert os.getuid()!=0; '
             f'expected={modules!r}; '

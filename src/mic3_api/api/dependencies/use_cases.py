@@ -12,11 +12,13 @@ from sqlalchemy.orm import Session
 from mic3_api.api.dependencies.database import get_session
 from mic3_api.application.models.catalog import ListModels
 from mic3_api.application.runs.admission import RunAdmissionLimits
+from mic3_api.application.runs.downloads import Downloads
 from mic3_api.application.runs.feed import RunFeed
 from mic3_api.application.runs.queries import GetRun, ListOwnRuns
 from mic3_api.application.runs.submission import SubmitRun
 from mic3_api.application.users.administration import ListUsers
 from mic3_api.core.config import Settings
+from mic3_api.infrastructure.downloads import S3Reader
 from mic3_api.infrastructure.persistence.model_catalog import SqlAlchemyModelCatalog
 from mic3_api.infrastructure.persistence.run_queries import SqlAlchemyRunQueries
 from mic3_api.infrastructure.persistence.run_submissions import SqlAlchemyRunSubmissions
@@ -37,6 +39,19 @@ def get_submit_run(session: SessionDependency,
 
 def get_get_run(session: SessionDependency) -> GetRun:
     return GetRun(SqlAlchemyRunQueries(session))
+
+
+def get_artifact_reader(settings: Annotated[Settings, Depends(get_settings)]):
+    reader = S3Reader(settings)
+    try:
+        yield reader
+    finally:
+        reader.close()
+
+
+def get_downloads(get: Annotated[GetRun, Depends(get_get_run)],
+                  reader: Annotated[S3Reader, Depends(get_artifact_reader)]) -> Downloads:
+    return Downloads(get, reader)
 
 
 def get_list_own_runs(session: SessionDependency) -> ListOwnRuns:

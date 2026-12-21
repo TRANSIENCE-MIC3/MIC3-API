@@ -40,6 +40,7 @@ CMD ["python", "-m", "mic3_api.worker", "--execute"]
 
 # Keep the API last: existing builds without --target must still produce the API.
 FROM base AS api
+RUN python -m pip install --no-cache-dir '.[downloads]' && python -m pip check
 ENV HOME=/tmp
 USER 10001:0
 EXPOSE 8000

@@ -126,3 +126,15 @@ def test_image_versions_have_separate_cleanup_prefixes():
         env = {e["name"]: e.get("value") for e in copy["env"]}
         assert env["MODEL_IMAGE_SHA"] == digest
         assert "$MODEL_ID/sha256-$MODEL_IMAGE_SHA/" in copy["args"][0]
+
+
+def test_api_reader_is_get_only_and_separate_from_worker():
+    docs = render("object-storage", "--set", "apiReader.enabled=true,reader.enabled=true,bucket=results")
+    cm = next(d for d in docs if d["kind"] == "ConfigMap")
+    assert json.loads(cm["data"]["api-read-policy.json"])["Statement"] == [
+        {"Effect": "Allow", "Action": ["s3:GetObject"], "Resource": ["arn:aws:s3:::results/*"]}]
+    job = next(d for d in docs if d["kind"] == "Job")
+    env = job["spec"]["template"]["spec"]["containers"][0]["env"]
+    refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in env if "valueFrom" in e}
+    assert refs["API_READER_ACCESS_KEY"] == refs["API_READER_SECRET_KEY"] == "mic3-artifact-api-reader-credentials"
+    assert refs["READER_ACCESS_KEY"] != refs["API_READER_ACCESS_KEY"]

@@ -87,7 +87,9 @@ def test_real_stream_snapshot_notifications_terminal_and_reconnect(migrated_engi
                 session.add(RunArtifact(run_id=run.id, object_key="private/result.csv", bucket="hidden", size_bytes=123))
             name, data = next_update()
             assert name == "run.updated" and data["status"] == "succeeded"
-            assert data["artifacts"] == [{"name": "result.csv", "size_bytes": 123}]
+            file, = data["artifacts"]
+            assert file["name"] == "result.csv" and file["size_bytes"] == 123
+            assert file["download_url"] == f"/runs/{run.id}/artifacts/{file['id']}"
             assert data == client.get(f"/runs/{run.id}").json()
             assert "hidden" not in json.dumps(data)
             assert next_frame(lines)[0] == "heartbeat"  # Terminal run does not close personal feed.

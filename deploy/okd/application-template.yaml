@@ -9,6 +9,12 @@ parameters:
   required: true
 - name: SOURCE_COMMIT
   required: true
+- name: ARTIFACT_ENDPOINT
+  value: http://mic3-aistor:9000
+- name: ARTIFACT_BUCKET
+  value: mic3-artifacts
+- name: API_READER_SECRET
+  value: mic3-artifact-api-reader-credentials
 - name: RUN_MAX_ACTIVE_PER_USER
   value: '5'
 - name: RUN_MAX_ACTIVE_GLOBAL
@@ -75,6 +81,16 @@ objects:
             value: ${RUN_MAX_ACTIVE_PER_USER}
           - name: RUN_MAX_ACTIVE_GLOBAL
             value: ${RUN_MAX_ACTIVE_GLOBAL}
+          - name: ARTIFACT_ENDPOINT
+            value: ${ARTIFACT_ENDPOINT}
+          - name: ARTIFACT_BUCKET
+            value: ${ARTIFACT_BUCKET}
+          - name: ARTIFACT_ACCESS_KEY
+            valueFrom:
+              secretKeyRef: {name: "${API_READER_SECRET}", key: AWS_ACCESS_KEY_ID}
+          - name: ARTIFACT_SECRET_KEY
+            valueFrom:
+              secretKeyRef: {name: "${API_READER_SECRET}", key: AWS_SECRET_ACCESS_KEY}
           - name: APP_ENV
             value: development
           - name: DB_HOST

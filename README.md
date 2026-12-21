@@ -1,21 +1,14 @@
 # mic3-api
 
-MIC3's FastAPI control plane for a platform that will execute independent
-scientific models. The current service provides PostgreSQL-backed profiles,
-Keycloak OIDC authentication, and local member/admin authorization, locally and
-on EOSC/OKD. A public model catalog and operator CLI support a configurable model
-release catalog and durable queued submissions. A separate outbox publisher
-forwards committed requests to Kafka; a separate worker records durable acceptance
-or message rejection in PostgreSQL. With `--execute`, the worker dispatches and
-recovers Kubernetes Jobs, verifies uploaded artifacts, and persists outcomes.
-Kafka and the execution services are deployed on EOSC, where a buildings run and
-uploaded outputs have been verified by the operator. Local kind/AIStor execution
-uses the same model and storage charts. Authenticated users can submit runs with
-`POST /runs`, inspect owned runs with `GET /runs/{id}`, and list their history with
-`GET /runs`; admins may inspect any run by ID. `GET /runs/events` streams personal
-run updates over SSE, using PostgreSQL notifications. The operator CLI remains available. Release
-automation deploys all three services and checks a small diagnostic run through
-Kafka and artifact storage after the one-time deployment bootstrap.
+MIC3 runs independent scientific models on Kubernetes. FastAPI authenticates
+users through OIDC and records submissions in PostgreSQL. The outbox publisher
+and Kafka worker dispatch Jobs and verify results in AIStor.
+
+Use `POST /runs` to submit, `GET /runs` for personal history and `GET /runs/events`
+for live updates. Owners and admins can inspect `GET /runs/{id}` and download
+successful results through each file's `download_url` or the full ZIP at
+`GET /runs/{id}/artifacts/download`. Reused runs share stored files.
+See [download setup](docs/setup-and-deployment.md#result-downloads).
 
 ## Local quickstart
 

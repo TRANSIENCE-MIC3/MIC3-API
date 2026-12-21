@@ -1,7 +1,6 @@
 """Row-to-application conversions shared by every persistence adapter."""
 from collections.abc import Iterable
 from dataclasses import fields
-from pathlib import PurePosixPath
 
 from sqlalchemy.orm import Session
 
@@ -25,8 +24,7 @@ def run_summary(run: Run) -> RunSummary:
 
 
 def run_detail(run: Run, artifacts: Iterable[RunArtifact]) -> RunDetail:
-    """Expose file names only; buckets and full object keys stay internal."""
-    files = tuple(RunFile(PurePosixPath(a.object_key).name, a.size_bytes) for a in artifacts)
+    files = tuple(RunFile(a.id, a.bucket, a.object_key, a.size_bytes) for a in artifacts)
     return RunDetail(**_summary_values(run), artifacts=files)
 
 

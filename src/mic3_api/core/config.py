@@ -37,6 +37,10 @@ class Settings(DatabaseSettings):
     """Complete API settings loaded from the environment."""
 
     app_env: str = "development"
+    artifact_endpoint: str | None = Field(default=None, pattern=r"^https?://")
+    artifact_bucket: str = "mic3-artifacts"
+    artifact_access_key: SecretStr | None = None
+    artifact_secret_key: SecretStr | None = None
     app_name: str = "mic3-api"
     run_max_active_per_user: int = Field(default=5, gt=0)
     run_max_active_global: int = Field(default=20, gt=0)
