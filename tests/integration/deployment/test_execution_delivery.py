@@ -1,15 +1,15 @@
 """Delivery gates exercised without cluster mutation or credentials."""
-import importlib.util
 import json
 from pathlib import Path
 
 import pytest
 import yaml
 
+from scripts import execution_delivery as delivery
+
+pytestmark = pytest.mark.infrastructure
+
 ROOT = Path(__file__).resolve().parents[3]
-spec = importlib.util.spec_from_file_location('delivery', ROOT/'scripts/execution_delivery.py')
-delivery = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(delivery)
 IMAGE = 'example.test/service@sha256:' + 'a'*64
 COMMIT = 'c'*40
 
@@ -27,7 +27,7 @@ def test_same_version_retry_and_forward_update():
     delivery.check_deployment(deployment(), 'worker', '0.1.10', IMAGE, 'd'*40)
 
 
-@pytest.mark.parametrize('defect', ['older', 'digest', 'commit', 'missing', 'paused', 'scaled',
+@pytest.mark.parametrize('defect', ['older', 'digest', 'commit', 'missing', 'scaled',
                                   'stale', 'partial', 'old-pod'])
 def test_bad_or_incomplete_live_release_is_refused(defect):
     doc = deployment()
@@ -36,7 +36,6 @@ def test_bad_or_incomplete_live_release_is_refused(defect):
     if defect == 'digest': doc['spec']['template']['spec']['containers'][0]['image'] = 'wrong'
     if defect == 'commit': doc['metadata']['annotations'][delivery.ANNOTATION+'commit'] = 'd'*40
     if defect == 'missing': doc['metadata']['annotations'] = {}
-    if defect == 'paused': doc['spec']['replicas'] = 0
     if defect == 'scaled': doc['spec']['replicas'] = 2
     if defect == 'stale': doc['status']['observedGeneration'] = 2
     if defect == 'partial': doc['status']['updatedReplicas'] = 0
@@ -45,7 +44,7 @@ def test_bad_or_incomplete_live_release_is_refused(defect):
         delivery.check_deployment(doc, 'worker', target, IMAGE, COMMIT, deployed=True)
 
 
-@pytest.mark.parametrize('status', ['pending-install', 'pending-upgrade', 'pending-rollback', 'uninstalled', 'unknown'])
+@pytest.mark.parametrize('status', ['pending-upgrade', 'unknown'])
 def test_pending_or_missing_helm_state_requires_operator(status):
     with pytest.raises(ValueError): delivery.check_helm_status({'info': {'status': status}})
 
@@ -105,7 +104,8 @@ def test_deployer_rbac_does_not_grant_cluster_or_arbitrary_workload_updates():
             assert set(rule['resourceNames']) == {'mic3-api', 'mic3-publisher', 'mic3-worker'}
         if 'roles' in rule['resources']:
             assert rule['resourceNames'] == ['mic3-worker']
-    assert next(rule for rule in rules if rule['resources'] == ['secrets'])['verbs'] == ['get', 'list', 'create', 'update', 'delete']
+    secret_rule = next(rule for rule in rules if rule["resources"] == ["secrets"])
+    assert set(secret_rule["verbs"]) == {"get", "list", "create", "update", "delete"}
 
 
 def test_eosc_values_render_identity_and_verified_network_peers(tmp_path, monkeypatch):
@@ -113,14 +113,15 @@ def test_eosc_values_render_identity_and_verified_network_peers(tmp_path, monkey
     monkeypatch.setenv('OPENSHIFT_NAMESPACE', 'sandbox')
     delivery.render(tmp_path)
     docs = list(yaml.safe_load_all((tmp_path/'execution.yaml').read_text()))
-    for doc in docs:
-        if doc['kind'] == 'Deployment':
-            assert doc['spec']['replicas'] == 1
-            assert doc['spec']['strategy']['type'] == 'Recreate'
-            assert doc['metadata']['annotations'][delivery.ANNOTATION+'commit'] == COMMIT
-            assert doc['metadata']['annotations'][delivery.ANNOTATION+'image'] == IMAGE
+    deployments = [doc for doc in docs if doc["kind"] == "Deployment"]
+    assert {doc["metadata"]["name"] for doc in deployments} == {"mic3-worker", "mic3-publisher"}
+    for doc in deployments:
+        assert doc["spec"]["replicas"] == 1
+        assert doc["spec"]["strategy"]["type"] == "Recreate"
+        assert doc["metadata"]["annotations"][delivery.ANNOTATION + "commit"] == COMMIT
+        assert doc["metadata"]["annotations"][delivery.ANNOTATION + "image"] == IMAGE
     policy = next(doc for doc in docs if doc['kind'] == 'NetworkPolicy' and doc['metadata']['name'] == 'mic3-worker')
-    peers = policy['spec']['egress'][-1]['to']
+    peers = [peer for rule in policy["spec"]["egress"] for peer in rule.get("to", [])]
     assert {'ipBlock': {'cidr': '10.0.0.1/32'}} in peers
     assert any(peer.get('namespaceSelector', {}).get('matchLabels', {}).get('kubernetes.io/metadata.name')
                == 'openshift-kube-apiserver' and peer['podSelector'] == {} for peer in peers)

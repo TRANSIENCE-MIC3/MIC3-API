@@ -6,20 +6,20 @@ Prerequisites: local worker/publisher images, kind, kubectl, Helm, provisioned
 mic3-local AIStor and its reader/uploader Secrets, cached model/copy images.
 """
 import base64
-import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
 import time
-from urllib.parse import urlparse
 from uuid import uuid4
 
 from cryptography.hazmat.primitives import serialization
 import pytest
 import yaml
 
-from tests.smoke.test_kafka_packaging import make_ca, identity
+from scripts import execution_delivery as delivery
+from tests.smoke.certificates import make_ca, identity
+from tests.smoke.execution import local_cluster, diagnostic_release
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = [pytest.mark.smoke, pytest.mark.skipif(
@@ -37,12 +37,7 @@ def command(args, data=None, timeout=180):
 def test_packaged_execution_and_recovery(tmp_path):
     kubeconfig = os.environ['MIC3_KIND_KUBECONFIG']
     context = os.environ['MIC3_KIND_CONTEXT']
-    assert context.startswith('kind-'), 'Only explicitly selected kind contexts are allowed'
-    base = ['kubectl', '--kubeconfig', kubeconfig, '--context', context]
-    config = json.loads(command([*base, 'config', 'view', '--minify', '-o', 'json']))
-    assert urlparse(config['clusters'][0]['cluster']['server']).hostname in {'127.0.0.1','localhost','::1'}
-    nodes = json.loads(command([*base,'get','nodes','-o','json']))['items']
-    assert nodes and all(n['spec'].get('providerID','').startswith('kind://') for n in nodes)
+    base, config, nodes = local_cluster(kubeconfig, context)
     assert len(nodes)==1, 'This smoke imports cached images into one local kind node'
     cluster = context.removeprefix('kind-')
     kind = os.getenv('MIC3_KIND_BINARY', str(ROOT/'deploy/local/bin/kind.exe'))
@@ -164,7 +159,7 @@ def test_packaged_execution_and_recovery(tmp_path):
         sql = f"CREATE ROLE publisher LOGIN PASSWORD '{password}'; CREATE ROLE worker LOGIN PASSWORD '{password}'; "
         sql += ('REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE ON SCHEMA public TO publisher, worker; '
                 'GRANT SELECT, UPDATE ON outbox_events TO publisher; '
-                'GRANT SELECT ON models, model_releases, runs TO worker; '
+                'GRANT SELECT ON models, model_releases, runs, run_artifacts TO worker; '
                 'GRANT UPDATE(id) ON model_releases TO worker; GRANT UPDATE ON runs TO worker; '
                 'GRANT INSERT ON run_artifacts, outbox_events, rejected_messages TO worker; '
                 'GRANT SELECT(created_at) ON outbox_events TO worker; '
@@ -216,11 +211,7 @@ def test_packaged_execution_and_recovery(tmp_path):
             result = subprocess.run([*k,'auth','can-i',verb,resource,
                 '--as=system:serviceaccount:'+namespace+':mic3-'+role],capture_output=True,text=True)
             assert result.stdout.strip()==expected
-        config = {'model_id':'packaging-'+uuid4().hex[:8],'display_name':'Packaged execution check',
-            'image_digest':json.loads((ROOT/'integrations/eu_mfa/release.json').read_text())['image_digest'],
-            'execution_definition':{'modes':{'slow':{'arguments':['python','-c',
-                "import pathlib,time; time.sleep(75); pathlib.Path('/outputs/result.txt').write_text('packaged verification')"],
-                'working_directory':'/tmp','output_directory':'/outputs','required_outputs':['result.txt']}}}}
+        config = diagnostic_release("packaged", delay=75)
         exec_python('from pathlib import Path; Path("/tmp/release.json").write_text('+repr(json.dumps(config))+'); Path("/tmp/params.json").write_text(\'{"mode":"slow"}\')')
         release_id = cli('register-model-release','--config','/tmp/release.json')['id']
         run_id = cli('submit-run','--release-id',release_id,'--parameters','/tmp/params.json','--no-reuse')['id']
@@ -297,8 +288,6 @@ for operation in ['put_object','delete_object']:
 storage.close()
 '''.replace('ARTIFACT',repr(artifact))
         command([*k,'exec','deployment/mic3-worker','--','python','-c',storage_probe])
-        spec = importlib.util.spec_from_file_location('delivery_smoke',ROOT/'scripts/execution_delivery.py')
-        delivery = importlib.util.module_from_spec(spec); spec.loader.exec_module(delivery)
         effective = delivery.merge(yaml.safe_load((ROOT/'deploy/helm/execution-services/values.yaml').read_text()),values)
         diagnostic = delivery.verification_job({'IMAGE_REF':api,'WORKER_IMAGE_REF':worker,
             'VERSION':'0.1.10','COMMIT':'d'*40},effective)

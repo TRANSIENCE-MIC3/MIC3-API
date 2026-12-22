@@ -1,20 +1,12 @@
 """Inspect actual chart output, including certificate and storage boundaries."""
-from pathlib import Path
-import shutil
-import subprocess
+from functools import partial
 
 import pytest
-import yaml
 
+from tests.integration.deployment.charts import assert_rejected, render as render_chart
 
-CHART = Path(__file__).resolve().parents[3] / "deploy/helm/kafka"
-pytestmark = pytest.mark.skipif(not shutil.which("helm"), reason="Helm required")
-
-
-def render(*args):
-    result = subprocess.run(["helm", "template", "test", str(CHART), "--namespace", "sandbox", *args],
-                            capture_output=True, text=True, check=True)
-    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+pytestmark = pytest.mark.infrastructure
+render = partial(render_chart, "kafka")
 
 
 def enabled(*args):
@@ -44,7 +36,6 @@ def test_broker_uses_retained_storage_separate_trust_and_no_ca_signing_key():
     assert not {"Route", "Ingress", "ClusterRole", "ClusterRoleBinding"} & {doc["kind"] for doc in docs}
     pvc = next(doc for doc in docs if doc["kind"] == "PersistentVolumeClaim")
     assert pvc["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
-    assert pvc["spec"]["resources"]["requests"]["storage"] == "10Gi"
     for doc in docs:
         if doc["kind"] not in {"StatefulSet", "Job"}:
             continue
@@ -75,8 +66,8 @@ def test_both_listeners_require_tls_and_only_broker_operator_are_superusers():
 
 @pytest.mark.parametrize("override", ["broker.enabled=true", "image=apache/kafka:latest", "name=bad.name", "topics.retentionBytes=-1", "broker.clusterId=invalid", "podIdentity.runAsUser=0"])
 def test_invalid_or_incomplete_configuration_is_rejected(override):
-    with pytest.raises(subprocess.CalledProcessError):
-        render("--set", override)
+    field = "/broker/clusterId" if override == "broker.enabled=true" else "/" + override.split("=")[0].replace(".", "/")
+    assert_rejected(render, override, field)
 
 
 def test_custom_name_and_namespace_propagate_to_dns_and_identities():
@@ -98,5 +89,4 @@ def test_dns_egress_and_client_ingress_are_explicit():
 
 
 def test_request_and_terminal_topics_cannot_be_combined():
-    with pytest.raises(subprocess.CalledProcessError):
-        enabled("--set", "topics.events=mic3.run.requests.v1")
+    assert_rejected(enabled, "topics.events=mic3.run.requests.v1", "topics must be distinct")

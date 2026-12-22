@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timezone
 from threading import Event
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from confluent_kafka import Consumer, KafkaError, KafkaException, Producer, TopicPartition
 from confluent_kafka.admin import AdminClient, NewTopic
@@ -24,7 +24,6 @@ from mic3_api.infrastructure.persistence.execution import Run
 from mic3_api.infrastructure.persistence.outbox import SqlAlchemyOutbox
 from mic3_api.infrastructure.persistence.rejections import RejectedMessage
 from mic3_api.worker import run
-from tests.catalog_data import CONFIG, PARAMETERS
 from tests.integration.factories import queued_run
 
 
@@ -34,15 +33,13 @@ def flow(migrated_engine, kafka_broker):
     group = "mic3.test." + uuid4().hex
     admin = AdminClient({"bootstrap.servers": kafka_broker.address})
     admin.create_topics([NewTopic(topic, 1, 1)])[topic].result(15)
-    settings = WorkerSettings(kafka_bootstrap_servers=kafka_broker.address,
+    settings = WorkerSettings(_env_file=None, kafka_bootstrap_servers=kafka_broker.address,
                               kafka_requests_topic=topic, kafka_consumer_group=group,
                               worker_idle_timeout_seconds=12)
     database = SimpleNamespace(open_session=lambda: Session(migrated_engine))
     factory = lambda: KafkaRequestConsumer(kafka_broker.address, topic, group)
     return SimpleNamespace(engine=migrated_engine, broker=kafka_broker, topic=topic,
                            group=group, settings=settings, database=database, factory=factory)
-
-
 
 
 def submit(flow):
@@ -97,28 +94,23 @@ def fail_commit_factory(flow):
     return consumer
 
 
-def test_cli_submission_publication_and_worker_restart(flow, tmp_path):
-    config, parameters = tmp_path / "release.json", tmp_path / "parameters.json"
-    config.write_text(json.dumps(CONFIG))
-    parameters.write_text(json.dumps(PARAMETERS))
+def test_worker_restart_preserves_acceptance(flow, tmp_path):
+    run_id = submit(flow).id
+    publish(flow)
     environment = {**os.environ, "KAFKA_BOOTSTRAP_SERVERS": flow.broker.address,
                    "KAFKA_REQUESTS_TOPIC": flow.topic, "KAFKA_CONSUMER_GROUP": flow.group,
                    "WORKER_IDLE_TIMEOUT_SECONDS": "12"}
-    def cli(*args):
-        result = subprocess.run([sys.executable, "-m", *args], env=environment,
-                                capture_output=True, text=True, timeout=40)
-        assert result.returncode == 0, result.stdout + result.stderr
-        return result
-    release = json.loads(cli("mic3_api.cli", "register-model-release", "--config", str(config)).stdout)
-    submitted = json.loads(cli("mic3_api.cli", "submit-run", "--release-id", release["id"],
-                               "--parameters", str(parameters)).stdout)
-    run_id = UUID(submitted["id"])
-    cli("mic3_api.publisher", "--once")
-    assert "outcome=accepted" in cli("mic3_api.worker", "--once").stderr
+
+    def worker():
+        return subprocess.run([sys.executable, "-m", "mic3_api.worker", "--once"],
+                              env=environment, cwd=tmp_path, capture_output=True,
+                              text=True, timeout=40, check=True).stderr
+
+    assert "outcome=accepted" in worker()
     first = saved(flow, run_id)
     assert first.status == "queued" and first.accepted_at
     send(flow, run_id)
-    assert "outcome=unchanged" in cli("mic3_api.worker", "--once").stderr
+    assert "outcome=unchanged" in worker()
     assert saved(flow, run_id).accepted_at == first.accepted_at
     assert position(flow) == 2
 

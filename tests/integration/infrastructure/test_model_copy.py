@@ -17,7 +17,7 @@ IMAGE = yaml.safe_load((ROOT / 'deploy/helm/model-run/values.yaml').read_text())
 def test_empty_outputs_skip_transfer_but_real_transfer_failures_propagate(tmp_path, case, copy_exit, expected):
     docker = shutil.which('docker')
     if not docker:
-        pytest.skip('Docker required for the copy container contract')
+        pytest.fail('Docker required for the copy container contract')
     if case == 'directories':
         (tmp_path / 'nested').mkdir()
     elif case in ('nonempty','zero-byte'):

@@ -37,14 +37,14 @@ def results(client, migrated_engine):
         with session.begin():
             session.get(Run, run.id).status = "succeeded"
             for key, data in files.items():
-                session.add(RunArtifact(run_id=run.id, bucket="hidden", object_key=key,
+                session.add(RunArtifact(run_id=run.id, bucket=client.app.state.settings.artifact_bucket, object_key=key,
                                         size_bytes=len(data)))
     client.app.dependency_overrides[get_artifact_reader] = lambda: files
     return run, files
 
 
 def test_downloads(client, results):
-    run, files = results
+    run, _ = results
     base = f"/runs/{run.id}/artifacts"
     a, b = client.get(f"/runs/{run.id}").json()["artifacts"]
     assert a["id"] != b["id"]
@@ -58,14 +58,20 @@ def test_downloads(client, results):
         assert archive.namelist() == ["one/result.csv", "two/result.csv"]
         assert archive.read("two/result.csv") == b"two"
         assert archive.testzip() is None
+
+
+def test_missing_artifact_or_object(client, results):
+    run, files = results
+    base = f"/runs/{run.id}/artifacts"
+    b = client.get(f"/runs/{run.id}").json()["artifacts"][1]
     assert client.get(f"{base}/{uuid4()}").status_code == 404
-    files.popitem()
+    del files[f"private/{run.id}/outputs/two/result.csv"]
     assert client.get(b["download_url"]).status_code == 404
     assert client.get(base + "/download").status_code == 404
 
 
 def test_reuse_authorizes_requested_run(client, validator, results, migrated_engine):
-    run, files = results
+    run, _ = results
     url = client.get(f"/runs/{run.id}").json()["artifacts"][0]["download_url"]
     validator.identity = replace(IDENTITY, subject="other")
     other = UUID(client.get("/users/me").json()["id"])
@@ -76,7 +82,7 @@ def test_reuse_authorizes_requested_run(client, validator, results, migrated_eng
         follower = submit(session, run.model_release_id, other)
         with session.begin():
             session.get(Run, unrelated.id).status = "succeeded"
-            session.add(RunArtifact(run_id=unrelated.id, bucket="hidden", object_key="other", size_bytes=1))
+            session.add(RunArtifact(run_id=unrelated.id, bucket=client.app.state.settings.artifact_bucket, object_key="other", size_bytes=1))
         assert client.get(url.replace(str(run.id), str(unrelated.id))).status_code == 404
         with session.begin():
             row = session.get(Run, follower.id)
@@ -91,20 +97,22 @@ def test_reuse_authorizes_requested_run(client, validator, results, migrated_eng
     assert client.get(url).content == b"one"
 
 
-def test_failed_and_unconfigured(client, results, migrated_engine):
+def test_unconfigured_storage(client, results):
     run, _ = results
     url = client.get(f"/runs/{run.id}").json()["artifacts"][0]["download_url"]
     del client.app.dependency_overrides[get_artifact_reader]
+    cfg = client.app.state.settings
+    assert cfg.artifact_endpoint is cfg.artifact_access_key is cfg.artifact_secret_key is None
     assert client.get(url).status_code == 503
+
+
+def test_failed_run_blocks_existing_files(client, results, migrated_engine):
+    run, _ = results
+    url = client.get(f"/runs/{run.id}").json()["artifacts"][0]["download_url"]
     with Session(migrated_engine) as session, session.begin():
         session.get(Run, run.id).status = "failed"
     assert client.get(url).status_code == 404
     assert client.get(f"/runs/{run.id}/artifacts/download").status_code == 404
-
-
-def test_auth_required(offline_client):
-    for suffix in ("download", str(uuid4())):
-        assert offline_client.get(f"/runs/{uuid4()}/artifacts/{suffix}").status_code == 401
 
 
 def test_api_streams_through_s3_client(client, results, monkeypatch):
@@ -116,7 +124,7 @@ def test_api_streams_through_s3_client(client, results, monkeypatch):
     class Storage(BaseHTTPRequestHandler):
         def do_HEAD(self):
             requests.append((self.command, self.path, self.headers.get("Authorization", "")))
-            data = files[self.path.removeprefix("/hidden/")]
+            data = files[self.path.removeprefix(f"/{cfg.artifact_bucket}/")]
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -126,11 +134,11 @@ def test_api_streams_through_s3_client(client, results, monkeypatch):
         do_GET = do_HEAD
 
     with HTTPServer(("127.0.0.1", 0), Storage) as server:
-        thread = Thread(target=server.serve_forever, daemon=True)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
         cfg = client.app.state.settings.model_copy(update={
             "artifact_endpoint": f"http://127.0.0.1:{server.server_port}",
-            "artifact_bucket": "hidden", "artifact_access_key": SecretStr("api-reader"),
+            "artifact_access_key": SecretStr("api-reader"),
             "artifact_secret_key": SecretStr("test-only")})
         monkeypatch.setattr(client.app.state, "settings", cfg)
         try:

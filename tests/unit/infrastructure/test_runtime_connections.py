@@ -11,6 +11,8 @@ from mic3_api.core.worker_config import WorkerSettings
 from mic3_api.infrastructure import kafka_consumption, kafka_publication, kubernetes_jobs
 from mic3_api.infrastructure.kafka_security import security_config
 
+pytestmark = pytest.mark.usefixtures("clean_settings")
+
 
 DB = dict(db_host="localhost", db_name="test", db_user="test", db_password="test", _env_file=None)
 

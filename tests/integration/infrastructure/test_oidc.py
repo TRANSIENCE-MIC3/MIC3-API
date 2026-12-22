@@ -6,7 +6,9 @@ from threading import Thread
 from time import monotonic, time
 from types import SimpleNamespace
 from typing import Any
+from uuid import UUID
 
+from fastapi.testclient import TestClient
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -17,6 +19,7 @@ from mic3_api.application.authentication import (
     InvalidAccessTokenError,
 )
 from mic3_api.infrastructure.authentication import OidcAccessTokenValidator
+from tests.integration.factories import app_without_listener, grant
 
 
 @dataclass
@@ -39,12 +42,8 @@ class OidcTestServer:
 
 @pytest.fixture
 def oidc_server() -> Iterator[OidcTestServer]:
-    state: dict[str, object] = {}
-
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            server_state = state["server"]
-            assert isinstance(server_state, OidcTestServer)
             if self.path == "/.well-known/openid-configuration":
                 self._send_json(
                     {
@@ -78,7 +77,6 @@ def oidc_server() -> Iterator[OidcTestServer]:
         keys=[_signing_key("key-1")],
         reported_issuer=issuer,
     )
-    state["server"] = server_state
     thread = Thread(
         target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
     )
@@ -89,6 +87,7 @@ def oidc_server() -> Iterator[OidcTestServer]:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+        assert not thread.is_alive()
 
 
 def _signing_key(key_id: str) -> SigningKey:
@@ -268,43 +267,21 @@ def test_reports_unusable_signing_keys_as_provider_unavailable(
         _validator(oidc_server).validate(token)
 
 
-def test_signed_external_admin_claims_never_elevate_login(oidc_server):
-    from contextlib import nullcontext
-    from dataclasses import replace
-    from uuid import uuid4
-    from mic3_api.application.users import ResolveCurrentUser, UserAccount
+def test_signed_external_admin_claims_never_elevate_login(oidc_server, migrated_engine, postgres_test_settings):
+    app = app_without_listener(postgres_test_settings, token_validator=_validator(oidc_server))
+    with TestClient(app) as client:
+        def profile(**claims):
+            token = _token(oidc_server, claims=claims)
+            response = client.get("/users/me", headers={"Authorization": f"Bearer {token}"})
+            assert response.status_code == 200
+            return response.json()
 
-    class Accounts:
-        account = None
-
-        def find_by_identity(self, issuer, subject):
-            return self.account
-
-        def create_with_identity_and_role(self, identity, role_name):
-            self.account = UserAccount(
-                uuid4(), identity.email, identity.display_name, True,
-                frozenset({role_name}),
-            )
-            return self.account
-
-        def update_profile(self, account, updates):
-            self.account = replace(account, email=updates.email or account.email,
-                                   display_name=updates.display_name or account.display_name)
-            return self.account
-
-    accounts = Accounts()
-    uow = SimpleNamespace(users=accounts, transaction=nullcontext)
-    validator = _validator(oidc_server)
-    resolver = ResolveCurrentUser(uow)
-    for name in ["local_admin", "master_admin"]:
-        identity = validator.validate(_token(oidc_server, claims={
-            "name": name, "preferred_username": name, "roles": ["admin"],
-            "realm_access": {"roles": ["admin", "realm-admin"]},
-            "resource_access": {"mic3-api": {"roles": ["admin"]}},
-        }))
-        assert resolver.execute(identity).roles == ("member",)
-    accounts.account = replace(accounts.account, roles=frozenset({"member", "admin"}))
-    identity = validator.validate(_token(oidc_server, claims={"name": "Updated profile"}))
-    current = resolver.execute(identity)
-    assert current.display_name == "Updated profile"
-    assert current.roles == ("admin", "member")
+        for name in ("local_admin", "master_admin"):
+            user = profile(name=name, preferred_username=name, roles=["admin"],
+                           realm_access={"roles": ["admin", "realm-admin"]},
+                           resource_access={"mic3-api": {"roles": ["admin"]}})
+            assert user["roles"] == ["member"]
+        grant(migrated_engine, UUID(user["id"]))
+        current = profile(name="Updated profile")
+        assert current["display_name"] == "Updated profile"
+        assert current["roles"] == ["admin", "member"]

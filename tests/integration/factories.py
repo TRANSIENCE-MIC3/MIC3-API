@@ -3,6 +3,7 @@
 Test modules import from here instead of from each other.
 """
 from copy import deepcopy
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
@@ -20,6 +21,7 @@ from mic3_api.infrastructure.persistence.run_acceptance import SqlAlchemyRunAcce
 from mic3_api.infrastructure.persistence.run_inspection import SqlAlchemyRunInspection
 from mic3_api.infrastructure.persistence.run_submissions import SqlAlchemyRunSubmissions
 from mic3_api.infrastructure.persistence.user_administration import SqlAlchemyUserAdministrationUnitOfWork
+from mic3_api.main import create_app
 from tests.catalog_data import CONFIG, MODE, PARAMETERS
 
 AUTH = {"Authorization": "Bearer valid"}
@@ -29,6 +31,11 @@ IDENTITY = ValidatedIdentity(
     email="member@example.org",
     display_name="Member Name",
 )
+
+
+def app_without_listener(settings, **kwargs):
+    """Use FastAPI's factory hook for requests that need no LISTEN thread."""
+    return create_app(settings=settings, notifications_factory=Mock(), **kwargs)
 
 
 class StubTokenValidator:

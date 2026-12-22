@@ -125,7 +125,7 @@ def test_reuse_flag_is_stored_outside_parameters(client, owner, release, migrate
     assert client.get(f"/runs/{forced.json()['id']}").json()["reused_from_run_id"] is None
 
 
-def test_validation_and_inactive_account(client, owner, release, migrated_engine):
+def test_invalid_submissions_leave_no_runs_or_events(client, owner, release, migrated_engine):
     body = request_body(release)
     for invalid in [dict(body, requested_by=str(owner)), dict(body, command=["shell"]),
                     dict(body, model_release_id="bad"), dict(body, parameters={}),
@@ -133,12 +133,20 @@ def test_validation_and_inactive_account(client, owner, release, migrated_engine
                     dict(body, parameters=dict(PARAMETERS, extra=True)), {}]:
         assert client.post("/runs", json=invalid).status_code == 422
     assert client.post("/runs", json=dict(body, model_release_id=str(uuid4()))).status_code == 404
-    for query in ["limit=0", "limit=101", "offset=-1", "limit=bad"]:
-        assert client.get(f"/runs?{query}").status_code == 422
-    assert client.get("/runs/not-a-uuid").status_code == 422
     with Session(migrated_engine) as session, session.begin():
         assert session.scalar(select(func.count()).select_from(Run)) == 0
         assert session.scalar(select(func.count()).select_from(OutboxEvent)) == 0
+
+
+def test_invalid_pagination_and_run_id(client):
+    for query in ["limit=0", "limit=101", "offset=-1", "limit=bad"]:
+        assert client.get(f"/runs?{query}").status_code == 422, query
+    assert client.get("/runs/not-a-uuid").status_code == 422
+
+
+def test_inactive_account_cannot_submit_or_read(client, owner, release, migrated_engine):
+    body = request_body(release)
+    with Session(migrated_engine) as session, session.begin():
         session.execute(update(User).where(User.id == owner).values(is_active=False))
     for method, path, kwargs in [("post", "/runs", {"json": body}), ("get", "/runs", {}), ("get", f"/runs/{uuid4()}", {})]:
         assert getattr(client, method)(path, **kwargs).status_code == 403

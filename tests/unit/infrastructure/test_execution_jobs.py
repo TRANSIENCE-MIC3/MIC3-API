@@ -1,30 +1,30 @@
 from copy import deepcopy
 from dataclasses import replace
-from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 from kubernetes.client.exceptions import ApiException
 
-from mic3_api.application.models.catalog import ReleaseDefinition
-from mic3_api.application.models.execution import ExecutionDefinition
 from mic3_api.application.runs.execution import ExecutionFailure, ExecutionWork, InfrastructureUnavailable
 from mic3_api.application.runs.fingerprint import fingerprint
-from mic3_api.infrastructure.job_renderer import HelmJobRenderer
 from mic3_api.infrastructure.kubernetes_jobs import KubernetesJobs
-from tests.catalog_data import CONFIG, PARAMETERS
+from tests.catalog_data import PARAMETERS, release_definition
 
 
 @pytest.fixture
 def work():
-    release = ReleaseDefinition(CONFIG['model_id'], CONFIG['display_name'], CONFIG['image_digest'], ExecutionDefinition.from_dict(CONFIG['execution_definition']))
+    release = release_definition()
     return ExecutionWork(uuid4(), release, PARAMETERS, fingerprint(release, PARAMETERS), 'test', None)
 
 
 @pytest.fixture
 def adapter(work):
-    expected = HelmJobRenderer(Path('deploy/helm/model-run')).render(work)
+    expected = {
+        "metadata": {"labels": {"mic3.io/run-id": str(work.id)},
+                     "annotations": {"mic3.io/fingerprint": work.fingerprint}},
+        "spec": {"template": {"spec": {"initContainers": [{"name": "model", "image": work.release.image_digest}]}}},
+    }
     actual = deepcopy(expected)
     actual['metadata']['uid'] = 'job-uid'
     api = Mock()

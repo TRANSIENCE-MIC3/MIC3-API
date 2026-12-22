@@ -48,7 +48,14 @@ Missing/invalid authentication returns `401`, inactive accounts or forbidden
 run access `403`, missing runs/releases `404`, invalid input `422`, and unavailable
 authentication/database dependencies `503`.
 
-An opt-in smoke test submits **one real buildings execution** and waits for success:
+The opt-in buildings smoke test requests a fresh execution with `reuse: false`,
+waits for success and verifies a single download and the ZIP. Run it when no
+equivalent Job is active, since joining one does not prove a fresh execution.
+For a read-only check on a successful reused run, set `REUSED_RUN_ID`,
+`API_BASE_URL` and `OIDC_ACCESS_TOKEN` and run
+`python -m pytest tests/smoke/test_runs.py -k existing_reused`.
+
+To submit one real buildings run,
 set `API_BASE_URL`, `OIDC_ACCESS_TOKEN`, `RUN_MODEL_RELEASE_ID`, and
 `RUN_EXECUTION_SMOKE=1`, then run `python -m pytest tests/smoke/test_runs.py -v -s`.
 `RUN_SMOKE_TIMEOUT_SECONDS` defaults to 1800. A timeout does not cancel the run;
@@ -330,7 +337,21 @@ Keep tokens out of Git and run events. Submission requires authentication.
 
 ## Tests
 
-With Docker running: `python -m pytest tests/unit tests/integration`.
+Run from the repository root with the editable development install.
+
+| Command | Scope |
+| --- | --- |
+| `python -m pytest tests/unit` | Isolated tests, no Docker or Helm |
+| `python -m pytest` | Unit and regular integration tests, including disposable PostgreSQL and Kafka (Docker Compose required) |
+| `python -m pytest -m infrastructure` | Deployment contracts, including Helm 4 on PATH |
+| `python -m pytest -m environment` | Disposable Kafka persistence and Keycloak reconciliation checks |
+| `python -m pytest tests/unit tests/integration -m ""` | Full CI selection including both optional groups |
+
+Default discovery excludes smoke files. Select individual modules under
+`tests/smoke` explicitly. The local execution check covers pre-create recovery,
+abrupt process loss, model and upload failures, EU-MFA and storage restart. The packaged kind check
+covers worker replacement, permissions and deployment recovery.
+
 [Live smoke tests](../tests/smoke) cover authentication and deployment checks;
 keep access tokens in the process environment. Packaged kind execution remains
 opt-in and requires explicitly selected local cluster/storage configuration.

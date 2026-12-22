@@ -1,6 +1,5 @@
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import time
@@ -16,13 +15,9 @@ from mic3_api.application.runs.publication import PublicationError, PublishOutbo
 from mic3_api.infrastructure.kafka_publication import KafkaEventPublisher
 from mic3_api.infrastructure.persistence.execution import OutboxEvent
 from mic3_api.infrastructure.persistence.outbox import SqlAlchemyOutbox
-from tests.catalog_data import CONFIG, PARAMETERS
 from tests.integration.factories import queued_run as submit
 
 TOPIC = "mic3.run.requests.v1"
-ROOT = Path(__file__).resolve().parents[3]
-
-
 
 
 def pending(engine):
@@ -52,41 +47,26 @@ def read_events(broker, run_id, count):
         consumer.close()
 
 
-def test_cli_submission_publishes_real_event_and_skips_published(
-    migrated_engine, kafka_broker, tmp_path,
-):
-    # Exercise the existing CLI, not a parallel submission path.
-    environment = {
-        **os.environ, "KAFKA_BOOTSTRAP_SERVERS": kafka_broker.address,
-        "KAFKA_REQUESTS_TOPIC": TOPIC, "KAFKA_DELIVERY_TIMEOUT_SECONDS": "10",
-        "PUBLISHER_BATCH_SIZE": "10",
-    }
-    def cli(*args):
-        result = subprocess.run([sys.executable, "-m", *args], cwd=ROOT, env=environment,
-                                capture_output=True, text=True, timeout=30)
-        assert result.returncode == 0, result.stdout + result.stderr
-        return result
+def test_publisher_sends_real_event_once(migrated_engine, kafka_broker, tmp_path):
+    run = submit(migrated_engine)
 
-    config = tmp_path / "release.json"
-    config.write_text(json.dumps(CONFIG), encoding="utf-8")
-    request = tmp_path / "request.json"
-    request.write_text(json.dumps(PARAMETERS), encoding="utf-8")
-    release = json.loads(cli("mic3_api.cli", "register-model-release", "--config",
-                            str(config)).stdout)
-    run = json.loads(cli("mic3_api.cli", "submit-run", "--release-id", release["id"],
-                        "--parameters", str(request)).stdout)
+    def publish():
+        return subprocess.run(
+            [sys.executable, "-m", "mic3_api.publisher", "--once"], cwd=tmp_path,
+            env={**os.environ, "KAFKA_BOOTSTRAP_SERVERS": kafka_broker.address,
+                 "KAFKA_REQUESTS_TOPIC": TOPIC}, capture_output=True, text=True,
+            timeout=30, check=True,
+        ).stderr
+
     original_id = pending(migrated_engine)[0]
-    assert "published=1" in cli("mic3_api.publisher", "--once").stderr
-    envelope = read_events(kafka_broker, run["id"], 1)[0]
+    assert "published=1" in publish()
+    envelope = read_events(kafka_broker, run.id, 1)[0]
     assert envelope["schema_version"] == 1
     assert envelope["event_id"] == str(original_id)
     assert envelope["event_type"] == "run.requested"
-    assert envelope["run_id"] == run["id"]
+    assert envelope["run_id"] == str(run.id)
     assert not pending(migrated_engine)
-    assert "published=0" in cli("mic3_api.publisher", "--once").stderr
-    saved = json.loads(cli("mic3_api.cli", "show-run", "--run-id", run["id"]).stdout)
-    assert saved["status"] == "queued"
-    assert saved["events"][0]["published_at"] is not None
+    assert "published=0" in publish()
 
 
 def test_database_commit_failure_after_ack_replays_same_event(migrated_engine, kafka_broker):

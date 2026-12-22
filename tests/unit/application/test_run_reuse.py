@@ -75,7 +75,7 @@ class FakeInventory:
 
 def source(sizes=None):
     run_id = uuid4()
-    prefix = f"eu-mfa/sha256-x/{run_id}/outputs/"
+    prefix = f"sample/sha256-x/{run_id}/outputs/"
     return ReuseSource(run_id, prefix, {prefix + name: size for name, size in (sizes or {"a.csv": 3}).items()})
 
 

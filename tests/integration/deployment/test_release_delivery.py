@@ -1,17 +1,19 @@
 """Release contracts and failure paths using simulated GitHub/registry responses."""
 import copy
-import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
+import tomllib
 
 import pytest
 import yaml
 
+from scripts import release_record as release
+
+pytestmark = pytest.mark.infrastructure
+
 ROOT = Path(__file__).resolve().parents[3]
-spec = importlib.util.spec_from_file_location('release_record', ROOT/'scripts/release_record.py')
-release = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(release)
 TAG, COMMIT = 'v0.1.9', 'c'*40
 
 
@@ -176,37 +178,48 @@ def test_remote_failure_produces_no_record_or_deployment_output(monkeypatch,tmp_
 
 
 def test_workflow_gates_publication_and_deployment_stages():
-    workflow=yaml.load((ROOT/'.github/workflows/publish-image.yml').read_text(),Loader=yaml.BaseLoader)
-    prepare=workflow['jobs']['prepare']; deploy=workflow['jobs']['deploy']
-    assert prepare['timeout-minutes']=='60'
-    steps=prepare['steps']; names=[s.get('name','') for s in steps]
-    build=names.index('Build all three local images')
-    smoke=names.index('Validate packaged runtimes and secured Kafka')
-    publish=names.index('Publish tested images and verify immutable references')
-    save=names.index('Save immutable release record')
-    assert build<smoke<publish<save<len(steps)-1
-    assert 'api publisher worker' in steps[build]['run'] and '--load' in steps[build]['run']
-    assert '--push' not in steps[build]['run']
-    for i in [build,smoke,publish,save]: assert steps[i]['if']=="steps.record.outputs.build_required == 'true'"
-    assert 'MIC3_EXECUTION_SERVICES_SMOKE' not in steps[smoke]['env']
-    assert deploy['needs']=='prepare' and deploy.get('if') is None
-    assert deploy['env']['IMAGE_REF']=='${{ needs.prepare.outputs.image_ref }}'
-    stages = [s.get('name') for s in deploy['steps']]
-    ordered = ['Render and preflight execution delivery', 'Run database migration',
-               'Upgrade execution services and verify rollout', 'Apply API and wait for rollout',
-               'Verify public endpoints', 'Verify end-to-end execution']
-    assert [stages.index(s) for s in ordered] == sorted(stages.index(s) for s in ordered)
-    for name in ordered:
-        step = deploy['steps'][stages.index(name)]
-        assert 'always()' not in step.get('if', '')  # failures stop subsequent mutations
-    for name in [ordered[0], ordered[2], ordered[-1]]:
-        assert deploy['steps'][stages.index(name)]['if'] == "env.EXECUTION_AVAILABLE == 'true'"
-    upgrade = deploy['steps'][stages.index(ordered[2])]['run']
-    assert '--reset-values' in upgrade and '--wait=legacy' in upgrade
-    assert '--install' not in upgrade and '--rollback-on-failure' not in upgrade
-    assert prepare['concurrency']['cancel-in-progress']=='false'
-    assert deploy['concurrency']['group']=='eosc-development'
-    helm=names.index('Install verified Helm for chart tests'); tests=names.index('Run unit and integration tests')
-    assert helm<tests<build and 'sha256sum --check' in steps[helm]['run']
-    assert 'command -v helm' in steps[tests]['run']
-    assert any(s.get('with',{}).get('path')=='.workflow-tools' and s['with']['ref']=='${{ github.workflow_sha }}' for s in steps)
+    workflow = yaml.load((ROOT / ".github/workflows/publish-image.yml").read_text(), Loader=yaml.BaseLoader)
+    prepare, deploy = (workflow["jobs"][job] for job in ("prepare", "deploy"))
+    steps = prepare["steps"]
+
+    def action(steps, command):
+        step, = (s for s in steps if command in s.get("run", ""))
+        return step
+
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    assert re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version)
+    source = next(s for s in steps if s.get("id") == "source")
+    assert '"$RELEASE_TAG" == "v$version"' in source["run"]
+    helm = action(steps, "get.helm.sh")
+    assert "sha256sum --check" in helm["run"]
+    tests = action(steps, "pytest tests/unit tests/integration")
+    build = action(steps, "docker buildx build")
+    smoke = action(steps, "tests/smoke/test_runtime_packaging.py")
+    publish = action(steps, "release_record.py publish")
+    save = action(steps, "gh release create")
+    gates = [source, helm, tests, build, smoke, publish, save]
+    assert gates == sorted(gates, key=steps.index)
+    assert ' -m ""' in tests["run"] and "command -v helm" in tests["run"]
+    assert "api publisher worker" in build["run"]
+    assert "--load" in build["run"] and "--push" not in build["run"]
+    assert "test_kafka_packaging.py" in smoke["run"]
+    for step in (helm, tests, build, smoke, publish, save):
+        assert step["if"] == "steps.record.outputs.build_required == 'true'"
+    assert any(s.get("with", {}).get("path") == ".workflow-tools" and
+               s["with"]["ref"] == "${{ github.workflow_sha }}" for s in steps)
+    assert prepare["concurrency"]["cancel-in-progress"] == "false"
+    assert deploy["needs"] == "prepare" and deploy.get("if") is None
+    assert deploy["env"]["IMAGE_REF"] == "${{ needs.prepare.outputs.image_ref }}"
+    assert deploy["concurrency"]["group"] == "eosc-development"
+    stages = deploy["steps"]
+    by_id = {s["id"]: s for s in stages if "id" in s}
+    preflight = action(stages, "execution_delivery.py preflight")
+    ordered = [preflight, *(by_id[k] for k in ("migrate", "execution", "rollout", "smoke", "verification"))]
+    assert ordered == sorted(ordered, key=stages.index)
+    for step in ordered:
+        assert "always()" not in step.get("if", "")
+    for step in (preflight, by_id["execution"], by_id["verification"]):
+        assert step["if"] == "env.EXECUTION_AVAILABLE == 'true'"
+    upgrade = by_id["execution"]["run"]
+    assert "--reset-values" in upgrade and "--wait=legacy" in upgrade
+    assert "--install" not in upgrade and "--rollback-on-failure" not in upgrade

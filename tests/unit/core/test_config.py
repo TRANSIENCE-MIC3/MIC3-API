@@ -3,7 +3,9 @@ from pydantic import ValidationError
 
 from mic3_api.core.config import DatabaseSettings, Settings
 
-DATABASE = {"db_host": "localhost", "db_name": "mic3", "db_user": "mic3_api", "db_password": "test-only-password"}
+pytestmark = pytest.mark.usefixtures("clean_settings")
+
+DATABASE = {"_env_file": None, "db_host": "localhost", "db_name": "mic3", "db_user": "mic3_api", "db_password": "test-only-password"}
 OIDC = {"oidc_issuer_url": "https://issuer.test/realms/mic3", "oidc_audience": "mic3-api"}
 
 
@@ -40,6 +42,6 @@ def test_limits_must_be_positive(field) -> None:
 def test_api_requires_oidc_settings_but_database_settings_do_not(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OIDC_ISSUER_URL", raising=False)
     monkeypatch.delenv("OIDC_AUDIENCE", raising=False)
-    DatabaseSettings(**DATABASE, _env_file=None)
+    DatabaseSettings(**DATABASE)
     with pytest.raises(ValidationError):
-        Settings(**DATABASE, _env_file=None)
+        Settings(**DATABASE)

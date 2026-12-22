@@ -1,4 +1,5 @@
 from dataclasses import replace
+from hashlib import sha256
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -11,7 +12,7 @@ from mic3_api.application.runs.fingerprint import (
 )
 from mic3_api.application.runs.submission import SubmitRun
 from mic3_api.cli_runs import read_json
-from tests.catalog_data import CONFIG, release_definition
+from tests.catalog_data import CONFIG
 
 
 @pytest.fixture
@@ -37,21 +38,15 @@ def test_modes_resolve_distinct_invocations_and_match_metadata(release):
     assert execution.resolve({"mode": "alternative"}).arguments == ("gams", "scenario.gms")
 
 
-@pytest.mark.parametrize("mode", list(CONFIG["execution_definition"]["modes"]))
-def test_registered_catalog_modes_are_usable(mode):
-    definition = release_definition()
-    effective = definition.execution_definition.prepare({"mode": mode})
-    assert effective == {"mode": mode}
-    assert definition.execution_definition.resolve(effective).to_dict() == CONFIG["execution_definition"]["modes"][mode]
-
-
 def test_fingerprint_hashes_the_resolved_run_only(release):
     parameters = {"mode": "baseline"}
     value = fingerprint(release, parameters)
-    assert len(value) == 64
+    # Independent canonical v2 representation, including field order and whitespace.
+    canonical = ('{"image":"sha256:' + "a" * 64 + '","inputs":{},'
+                 '"run":{"arguments":["python","baseline.py"],"output_directory":"/output",'
+                 '"working_directory":"/model"},"v":2}')
+    assert value == sha256(canonical.encode()).hexdigest()
     payload = resolve_payload(release, parameters)
-    assert payload == {"v": 2, "image": "sha256:" + "a" * 64, "inputs": {},
-                       "run": release.execution_definition.resolve(parameters).computation_dict()}
     # Key order never matters.
     assert fingerprint_of(dict(reversed(list(payload.items())))) == value
     # Labels and locations are not the computation.
@@ -91,21 +86,13 @@ def test_nonfinite_payloads_rejected(number):
         fingerprint_of({"v": 2, "run": {"number": number}})
 
 
-def test_forced_rerun_keeps_the_same_fingerprint(release):
-    catalog = Mock()
-    catalog.get_release.return_value = ModelRelease(uuid4(), release)
-    submit = SubmitRun(catalog, Mock())
-    forced = submit.execute(uuid4(), {"mode": "baseline"}, reuse=False)
-    assert not forced.reuse_requested
-    assert forced.fingerprint == submit.execute(uuid4(), {"mode": "baseline"}).fingerprint
-
-
 def test_submission_has_no_model_specific_dispatch(release):
     catalog, store = Mock(), Mock()
     catalog.get_release.return_value = ModelRelease(uuid4(), release)
     submit = SubmitRun(catalog, store)
     first = submit.execute(uuid4(), {"mode": "baseline"})
-    second = submit.execute(uuid4(), {"mode": "baseline"}, uuid4())
+    second = submit.execute(uuid4(), {"mode": "baseline"}, uuid4(), reuse=False)
+    assert not second.reuse_requested
     assert first.fingerprint == second.fingerprint and first.id != second.id
     assert first.fingerprint == fingerprint_of(first.fingerprint_payload)
     assert first.reuse_requested

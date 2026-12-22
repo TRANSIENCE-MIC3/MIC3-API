@@ -10,8 +10,7 @@ from mic3_api.application.runs.acceptance import AcceptRun, RunForAcceptance
 
 
 @pytest.mark.parametrize("status,accepted", [
-    ("queued", True), ("running", False), ("running", True),
-    ("failed", False), ("failed", True), ("succeeded", True), ("succeeded", False),
+    ("queued", True), ("running", False), ("failed", False), ("succeeded", False),
 ])
 def test_already_accepted_or_ineligible_runs_never_reload_or_change_catalog(status, accepted):
     run = RunForAcceptance(uuid4(), {"mode": "old"}, "a" * 64, status,

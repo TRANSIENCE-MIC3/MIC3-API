@@ -95,4 +95,3 @@ def test_trigger_security_and_downgrade(migrated_engine, postgres_test_settings,
     with migrated_engine.connect() as conn:
         assert conn.scalar(text("SELECT to_regprocedure('public.mic3_notify_run_change()')")) is None
         assert conn.scalar(text("SELECT count(*) FROM runs")) == 1
-    command.upgrade(alembic_config, "head")

@@ -17,12 +17,22 @@ from mic3_api.cli import main
 from mic3_api.infrastructure.persistence import Model, ModelReleaseRow, OutboxEvent, Run, User
 from mic3_api.infrastructure.persistence.model_catalog import SqlAlchemyModelCatalog
 from mic3_api.infrastructure.persistence.run_inspection import SqlAlchemyRunInspection
-from mic3_api.main import create_app
-from tests.catalog_data import CONFIG, PARAMETERS, MODE
-from tests.integration.factories import assert_rejected, changed_config, count, register, submit
+from tests.catalog_data import CONFIG, PARAMETERS, MODE, release_definition
+from tests.integration.factories import app_without_listener, assert_rejected, changed_config, count, register, submit
 
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize("path", sorted((ROOT / "integrations").glob("*/release.json")), ids=lambda path: path.parent.name)
+def test_maintained_release_modes(path):
+    config = json.loads(path.read_text(encoding="utf-8"))
+    execution = release_definition(config).execution_definition
+    for mode, invocation in config["execution_definition"]["modes"].items():
+        params = execution.prepare({"mode": mode})
+        resolved = execution.resolve(params)
+        assert resolved.computation_dict() == {k: v for k, v in invocation.items() if k != "required_outputs"}
+        assert resolved.output_requirements.required_files == tuple(sorted(invocation.get("required_outputs", [])))
 
 
 def test_concurrent_registration_and_editable_catalog(migrated_engine):
@@ -85,7 +95,7 @@ def test_new_model_and_release_modes_need_no_python_registration(migrated_engine
         assert run.parameters == {"mode": "scenario"}
         with pytest.raises(ModelError):
             submit(session, second.id, parameters={"mode": "missing"})
-    with TestClient(create_app(settings=postgres_test_settings)) as client:
+    with TestClient(app_without_listener(postgres_test_settings)) as client:
         metadata = client.get("/models").json()
         releases = {entry["id"]: entry for model in metadata for entry in model["releases"]}
         assert releases[str(second.id)]["parameters"]["properties"]["mode"]["enum"] == ["scenario"]
@@ -147,7 +157,7 @@ def test_database_constraints(migrated_engine):
 
 
 def test_public_metadata(migrated_engine, postgres_test_settings):
-    with TestClient(create_app(settings=postgres_test_settings)) as client:
+    with TestClient(app_without_listener(postgres_test_settings)) as client:
         assert client.get("/models").json() == []
         release = register(migrated_engine)
         response = client.get("/models")
@@ -166,13 +176,15 @@ def test_cli_acceptance_in_fresh_processes(migrated_engine, monkeypatch, tmp_pat
     monkeypatch.setenv("OIDC_AUDIENCE", "")
 
     def cli(*args):
-        result = subprocess.run([sys.executable, "-m", "mic3_api.cli", *args], cwd=ROOT,
+        result = subprocess.run([sys.executable, "-m", "mic3_api.cli", *args], cwd=tmp_path,
                                 capture_output=True, text=True, timeout=30)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
-    release = cli("register-model-release", "--config", "integrations/eu_mfa/release.json")
-    assert cli("register-model-release", "--config", "integrations/eu_mfa/release.json") == release
+    config = tmp_path / "release.json"
+    config.write_text(json.dumps(CONFIG))
+    release = cli("register-model-release", "--config", str(config))
+    assert cli("register-model-release", "--config", str(config)) == release
     parameter_file = tmp_path / "request.json"
     parameter_file.write_text(json.dumps(PARAMETERS))
     run = cli("submit-run", "--release-id", release["id"], "--parameters", str(parameter_file))

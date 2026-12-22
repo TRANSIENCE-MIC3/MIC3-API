@@ -1,215 +1,64 @@
-from collections.abc import Iterator
-from contextlib import contextmanager
+"""Check application decisions. The database suite owns atomicity and real races."""
+from contextlib import nullcontext
 from dataclasses import replace
-from uuid import UUID
+from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 
 from mic3_api.application.authentication import ValidatedIdentity
 from mic3_api.application.users import (
-    IdentityAlreadyAssignedError,
-    InactiveUserError,
-    InitialRoleNotFoundError,
-    ResolveCurrentUser,
-    UserAccount,
-    UserProfileUpdates,
-    UserProvisioningConfigurationError,
+    IdentityAlreadyAssignedError, InactiveUserError, InitialRoleNotFoundError,
+    ResolveCurrentUser, UserAccount, UserProfileUpdates, UserProvisioningConfigurationError,
 )
 
 
-USER_ID = UUID("10000000-0000-0000-0000-000000000001")
-IDENTITY = ValidatedIdentity(
-    issuer="https://issuer.example/realms/mic3",
-    subject="Case-Sensitive-Subject",
-    email="member@example.org",
-    display_name="Member Name",
-)
+IDENTITY = ValidatedIdentity("https://issuer.example/realms/mic3", "Case-Sensitive-Subject",
+                             "member@example.org", "Member Name")
+ACCOUNT = UserAccount(id=uuid4(), email=IDENTITY.email, display_name=IDENTITY.display_name,
+                      is_active=True, roles=frozenset({"z-role", "member"}))
 
 
-class FakeRepository:
-    def __init__(self, account: UserAccount | None = None) -> None:
-        self.account = account
-        self.create_calls = 0
-        self.update_calls = 0
-        self.missing_role = False
-
-    def find_by_identity(self, issuer: str, subject: str) -> UserAccount | None:
-        assert issuer == IDENTITY.issuer
-        assert subject == IDENTITY.subject
-        return self.account
-
-    def create_with_identity_and_role(
-        self,
-        identity: ValidatedIdentity,
-        role_name: str,
-    ) -> UserAccount:
-        self.create_calls += 1
-        if self.missing_role:
-            raise InitialRoleNotFoundError(role_name)
-        self.account = UserAccount(
-            id=USER_ID,
-            email=identity.email,
-            display_name=identity.display_name,
-            is_active=True,
-            roles=frozenset({role_name}),
-        )
-        return self.account
-
-    def update_profile(
-        self,
-        account: UserAccount,
-        updates: UserProfileUpdates,
-    ) -> UserAccount:
-        self.update_calls += 1
-        self.account = replace(
-            account,
-            email=updates.email if updates.email is not None else account.email,
-            display_name=(
-                updates.display_name
-                if updates.display_name is not None
-                else account.display_name
-            ),
-        )
-        return self.account
+@pytest.fixture
+def uow():
+    unit = Mock()
+    unit.transaction.side_effect = nullcontext
+    unit.users.find_by_identity.return_value = ACCOUNT
+    return unit
 
 
-class FakeUnitOfWork:
-    def __init__(self, repository: FakeRepository) -> None:
-        self.users = repository
-        self.transactions = 0
-        self.commits = 0
-        self.rollbacks = 0
-
-    @contextmanager
-    def transaction(self) -> Iterator[None]:
-        self.transactions += 1
-        try:
-            yield
-        except Exception:
-            self.rollbacks += 1
-            raise
-        else:
-            self.commits += 1
+def test_updates_only_changed_claims_and_sorts_roles(uow):
+    identity = replace(IDENTITY, email="new@example.org", display_name=None)
+    uow.users.update_profile.return_value = replace(ACCOUNT, email=identity.email)
+    user = ResolveCurrentUser(uow).execute(identity)
+    uow.users.update_profile.assert_called_once_with(ACCOUNT, UserProfileUpdates(identity.email, None))
+    assert user.roles == ("member", "z-role")
+    assert user.email == identity.email and user.display_name == ACCOUNT.display_name
 
 
-def test_provisions_one_member_and_returns_sorted_roles() -> None:
-    repository = FakeRepository()
-    unit_of_work = FakeUnitOfWork(repository)
-
-    current_user = ResolveCurrentUser(unit_of_work).execute(IDENTITY)
-
-    assert current_user.id == USER_ID
-    assert current_user.email == "member@example.org"
-    assert current_user.display_name == "Member Name"
-    assert current_user.roles == ("member",)
-    assert repository.create_calls == 1
-    assert unit_of_work.commits == 1
-    assert unit_of_work.rollbacks == 0
+def test_unchanged_profile_needs_no_write(uow):
+    ResolveCurrentUser(uow).execute(IDENTITY)
+    uow.users.find_by_identity.assert_called_once_with(IDENTITY.issuer, IDENTITY.subject)
+    uow.users.update_profile.assert_not_called()
 
 
-def test_updates_changed_claims_and_retains_missing_claims() -> None:
-    account = UserAccount(
-        id=USER_ID,
-        email="old@example.org",
-        display_name="Last Known Name",
-        is_active=True,
-        roles=frozenset({"z-role", "member"}),
-    )
-    repository = FakeRepository(account)
-    unit_of_work = FakeUnitOfWork(repository)
-    identity = replace(
-        IDENTITY,
-        email="new@example.org",
-        display_name=None,
-    )
-
-    current_user = ResolveCurrentUser(unit_of_work).execute(identity)
-
-    assert current_user.email == "new@example.org"
-    assert current_user.display_name == "Last Known Name"
-    assert current_user.roles == ("member", "z-role")
-    assert repository.update_calls == 1
-
-
-def test_does_not_write_when_profile_claims_are_unchanged() -> None:
-    account = UserAccount(
-        id=USER_ID,
-        email=IDENTITY.email,
-        display_name=IDENTITY.display_name,
-        is_active=True,
-        roles=frozenset({"member"}),
-    )
-    repository = FakeRepository(account)
-
-    ResolveCurrentUser(FakeUnitOfWork(repository)).execute(IDENTITY)
-
-    assert repository.update_calls == 0
-
-
-def test_rejects_inactive_account_without_updating_it() -> None:
-    account = UserAccount(
-        id=USER_ID,
-        email="old@example.org",
-        display_name="Old Name",
-        is_active=False,
-        roles=frozenset({"member"}),
-    )
-    repository = FakeRepository(account)
-    unit_of_work = FakeUnitOfWork(repository)
-
+def test_inactive_user_is_never_updated(uow):
+    uow.users.find_by_identity.return_value = replace(ACCOUNT, is_active=False, email=None)
     with pytest.raises(InactiveUserError):
-        ResolveCurrentUser(unit_of_work).execute(IDENTITY)
-
-    assert repository.update_calls == 0
-    assert unit_of_work.rollbacks == 1
+        ResolveCurrentUser(uow).execute(IDENTITY)
+    uow.users.update_profile.assert_not_called()
 
 
-def test_missing_member_role_becomes_configuration_error() -> None:
-    repository = FakeRepository()
-    repository.missing_role = True
-    unit_of_work = FakeUnitOfWork(repository)
-
+def test_missing_member_role_becomes_configuration_error(uow):
+    uow.users.find_by_identity.return_value = None
+    uow.users.create_with_identity_and_role.side_effect = InitialRoleNotFoundError("member")
     with pytest.raises(UserProvisioningConfigurationError):
-        ResolveCurrentUser(unit_of_work).execute(IDENTITY)
+        ResolveCurrentUser(uow).execute(IDENTITY)
+    uow.users.create_with_identity_and_role.assert_called_once_with(IDENTITY, "member")
 
-    assert unit_of_work.rollbacks == 1
 
-
-def test_reloads_the_winning_account_after_a_provisioning_race() -> None:
-    winning_account = UserAccount(
-        id=USER_ID,
-        email=IDENTITY.email,
-        display_name=IDENTITY.display_name,
-        is_active=True,
-        roles=frozenset({"member"}),
-    )
-
-    class RacingRepository(FakeRepository):
-        def __init__(self) -> None:
-            super().__init__()
-            self.find_calls = 0
-
-        def find_by_identity(
-            self,
-            issuer: str,
-            subject: str,
-        ) -> UserAccount | None:
-            self.find_calls += 1
-            return None if self.find_calls == 1 else winning_account
-
-        def create_with_identity_and_role(
-            self,
-            identity: ValidatedIdentity,
-            role_name: str,
-        ) -> UserAccount:
-            raise IdentityAlreadyAssignedError
-
-    repository = RacingRepository()
-    unit_of_work = FakeUnitOfWork(repository)
-
-    current_user = ResolveCurrentUser(unit_of_work).execute(IDENTITY)
-
-    assert current_user.id == winning_account.id
-    assert unit_of_work.transactions == 2
-    assert unit_of_work.rollbacks == 1
-    assert unit_of_work.commits == 1
+def test_lost_race_reloads_winner_in_new_transaction(uow):
+    uow.users.find_by_identity.side_effect = [None, ACCOUNT]
+    uow.users.create_with_identity_and_role.side_effect = IdentityAlreadyAssignedError
+    assert ResolveCurrentUser(uow).execute(IDENTITY).id == ACCOUNT.id
+    assert uow.transaction.call_count == 2

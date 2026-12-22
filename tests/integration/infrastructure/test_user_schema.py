@@ -46,7 +46,7 @@ def test_admin_migration_preserves_users_and_member_assignments(alembic_config, 
         engine.dispose()
 
 
-def test_upgrade_creates_schema_matching_model_metadata(
+def test_clean_upgrade_metadata_idempotent_seeding_and_complete_downgrade(
     alembic_config: Config,
     postgres_test_settings: Settings,
 ) -> None:
@@ -76,36 +76,14 @@ def test_upgrade_creates_schema_matching_model_metadata(
         ]
         assert identity_indexes["ix_user_identities_user_id"]["unique"] is False
         command.check(alembic_config)
-    finally:
-        engine.dispose()
-
-
-def test_roles_are_seeded_and_upgrade_is_idempotent(
-    migrated_engine: Engine,
-    alembic_config: Config,
-) -> None:
-    command.upgrade(alembic_config, "head")
-
-    with migrated_engine.connect() as connection:
-        roles = connection.execute(
-            select(Role.name, Role.description).order_by(Role.name)
-        ).all()
-
-    assert [tuple(role) for role in roles] == [
-        ("admin", "Explicitly granted MIC3 administrator role."),
-        ("member", MEMBER_DESCRIPTION),
-    ]
-
-
-def test_downgrade_removes_all_application_tables(
-    alembic_config: Config,
-    postgres_test_settings: Settings,
-) -> None:
-    command.upgrade(alembic_config, "head")
-    command.downgrade(alembic_config, "base")
-    engine = create_engine(postgres_test_settings.database_url, poolclass=NullPool)
-
-    try:
+        command.upgrade(alembic_config, "head")  # Re-running must preserve exactly one of each role.
+        with engine.connect() as connection:
+            roles = connection.execute(select(Role.name, Role.description).order_by(Role.name)).all()
+        assert roles == [
+            ("admin", "Explicitly granted MIC3 administrator role."),
+            ("member", MEMBER_DESCRIPTION),
+        ]
+        command.downgrade(alembic_config, "base")
         assert APPLICATION_TABLES.isdisjoint(inspect(engine).get_table_names())
     finally:
         engine.dispose()

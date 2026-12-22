@@ -5,6 +5,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.pool import NullPool
 from testcontainers.community.postgres import PostgresContainer
@@ -24,7 +25,7 @@ TEST_PASSWORD = "test-only-password"
 
 
 @pytest.fixture(scope="session")
-def postgres_test_settings() -> Iterator[Settings]:
+def postgres_test_settings(test_settings: Settings) -> Iterator[Settings]:
     """Start an isolated PostgreSQL instance for integration tests."""
     with PostgresContainer(
         image=POSTGRES_IMAGE,
@@ -33,17 +34,13 @@ def postgres_test_settings() -> Iterator[Settings]:
         dbname=TEST_DATABASE,
         driver="psycopg",
     ) as postgres:
-        yield Settings(
-            app_env="test",
-            app_name="mic3-api",
-            db_host=postgres.get_container_host_ip(),
-            db_port=int(postgres.get_exposed_port(5432)),
-            db_name=TEST_DATABASE,
-            db_user=TEST_USERNAME,
-            db_password=TEST_PASSWORD,
-            oidc_issuer_url="https://issuer.test/realms/mic3",
-            oidc_audience="mic3-api",
-        )
+        yield test_settings.model_copy(update={
+            "db_host": postgres.get_container_host_ip(),
+            "db_port": int(postgres.get_exposed_port(5432)),
+            "db_name": TEST_DATABASE,
+            "db_user": TEST_USERNAME,
+            "db_password": SecretStr(TEST_PASSWORD),
+        })
 
 
 def _alembic(settings: Settings) -> Config:
@@ -117,6 +114,7 @@ def alembic_config(
 
 @pytest.fixture
 def migrated_engine(
+    clean_settings,
     migrated_schema: MigratedSchema,
     postgres_test_settings: Settings,
     monkeypatch: pytest.MonkeyPatch,

@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import Mock
@@ -68,15 +69,25 @@ def test_notification_during_snapshot_is_delivered_after_initial_state():
         store.find.return_value = replace(initial, status="succeeded")
         snapshot_task = asyncio.create_task(asyncio.to_thread(feed.snapshot, sub))
         assert await asyncio.to_thread(entered.wait, 2)
+        # Signal the exact point where the publisher attempts the snapshot lock.
+        attempted = Event()
+        lock = feed._reads
+
+        @contextmanager
+        def observed_lock():
+            attempted.set()
+            with lock:
+                yield
+
+        feed._reads = observed_lock()
         publish_task = asyncio.create_task(asyncio.to_thread(feed.publish, {initial.id: None}))
-        await asyncio.sleep(0.02)
-        assert not publish_task.done()
+        assert await asyncio.to_thread(attempted.wait, 2)
+        assert lock.locked() and not publish_task.done()
         release.set()
         assert (await snapshot_task)[0].status == "queued"
         await publish_task
         assert feed.drain(sub)[1][0].status == "succeeded"
     asyncio.run(scenario())
-
 
 
 def test_initial_snapshot_discards_only_older_pending_reads():

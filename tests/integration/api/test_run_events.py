@@ -7,7 +7,6 @@ import time
 from uuid import UUID
 
 import httpx2
-import pytest
 from sqlalchemy import text, update
 from sqlalchemy.orm import Session
 import uvicorn
@@ -16,8 +15,6 @@ from mic3_api.infrastructure.persistence.execution import Run, RunArtifact
 from mic3_api.infrastructure.persistence.users import User
 from mic3_api.main import create_app
 from tests.integration.factories import IDENTITY, StubTokenValidator, grant, register, submit
-
-pytestmark = pytest.mark.live_notifications
 
 
 def wait_until(check, timeout=5):

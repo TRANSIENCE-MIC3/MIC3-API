@@ -14,17 +14,20 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.fixture(scope="session")
-def kafka_broker():
+def kafka_broker(tmp_path_factory):
     docker = shutil.which("docker")
     if not docker:
-        pytest.skip("Docker required for Kafka integration")
+        pytest.fail("Docker with Compose is required for Kafka integration")
     project = "mic3-kafka-test-" + uuid4().hex[:12]
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     environment = {**os.environ, "KAFKA_PORT": str(port)}
+    # Each test creates a fresh single-consumer group. No other members are joining.
+    override = tmp_path_factory.mktemp("broker") / "compose.yaml"
+    override.write_text("services:\n  kafka:\n    environment:\n      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'\n")
     compose = [docker, "compose", "--env-file", str(ROOT / ".env.example"),
-               "-f", str(ROOT / "compose.yaml"), "-p", project]
+               "-f", str(ROOT / "compose.yaml"), "-f", str(override), "-p", project]
 
     def run(*args, input=None, timeout=120):
         result = subprocess.run(

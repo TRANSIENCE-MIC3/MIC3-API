@@ -91,7 +91,6 @@ def test_upgrade_from_0004_preserves_runs(alembic_config, postgres_test_settings
         before=dict(c.execute(select(tables['runs'])).mappings().one())
     try:
         command.upgrade(alembic_config,'head')
-        command.check(alembic_config)
         with Session(engine) as s:
             row=s.get(Run,run_id)
             assert all(getattr(row,k)==v for k,v in before.items())

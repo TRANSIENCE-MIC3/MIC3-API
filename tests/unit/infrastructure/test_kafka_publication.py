@@ -9,8 +9,10 @@ from mic3_api.application.runs.publication import PublicationError, RunEvent
 from mic3_api.infrastructure import kafka_publication
 
 
-@pytest.mark.parametrize("delivery_error", [None, "broker rejected"])
-@pytest.mark.parametrize("event_type", ["run.requested", "run.succeeded", "run.failed"])
+@pytest.mark.parametrize("event_type,delivery_error", [
+    ("run.requested", False), ("run.succeeded", False), ("run.failed", False),
+    ("run.requested", True),
+])
 def test_delivery_callback_controls_success(monkeypatch, delivery_error, event_type):
     calls = {}
 

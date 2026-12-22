@@ -13,7 +13,7 @@ from mic3_api.application.users import CurrentUser
 def test_owner_admin_and_missing_run():
     owner = CurrentUser(uuid4(), None, None, ("member",))
     other = replace(owner, id=uuid4())
-    run = RunDetail(uuid4(), uuid4(), owner.id, {"mode": "buildings"}, "queued",
+    run = RunDetail(uuid4(), uuid4(), owner.id, {"mode": "baseline"}, "queued",
                     datetime.now(timezone.utc), None, None, None, None, None, ())
     store = Mock()
     store.find.return_value = run

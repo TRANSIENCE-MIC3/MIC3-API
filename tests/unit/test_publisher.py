@@ -9,6 +9,8 @@ from mic3_api import publisher
 from mic3_api.application.runs.publication import PublicationError
 from mic3_api.core.publisher_config import PublisherSettings
 
+pytestmark = pytest.mark.usefixtures("clean_settings")
+
 
 def test_publisher_settings_need_no_oidc_and_enforce_period_topic_names():
     values = dict(db_host="localhost", db_name="test", db_user="test", db_password="secret",

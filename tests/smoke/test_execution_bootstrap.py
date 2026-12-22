@@ -4,10 +4,11 @@ import json
 import os
 from pathlib import Path
 import subprocess
-from urllib.parse import urlparse
 from uuid import uuid4
 
 import pytest
+
+from tests.smoke.execution import local_cluster
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = [pytest.mark.smoke, pytest.mark.skipif(
@@ -16,15 +17,10 @@ pytestmark = [pytest.mark.smoke, pytest.mark.skipif(
 
 @pytest.mark.parametrize('legacy_owner', [False, True])
 def test_bootstrap_then_helm_upgrade(tmp_path, monkeypatch, legacy_owner):
-    base = ['kubectl', '--kubeconfig', os.environ['MIC3_KIND_KUBECONFIG'],
-            '--context', os.environ['MIC3_KIND_CONTEXT']]
+    base, _, _ = local_cluster(os.environ["MIC3_KIND_KUBECONFIG"], os.environ["MIC3_KIND_CONTEXT"])
+
     def command(*args):
         return subprocess.check_output([str(arg) for arg in args], text=True, timeout=60).strip()
-    assert os.environ['MIC3_KIND_CONTEXT'].startswith('kind-')
-    config = json.loads(command(*base, 'config', 'view', '--minify', '-o', 'json'))
-    assert urlparse(config['clusters'][0]['cluster']['server']).hostname in ('127.0.0.1', 'localhost', '::1')
-    nodes = json.loads(command(*base, 'get', 'nodes', '-o', 'json'))['items']
-    assert nodes and all(n['spec'].get('providerID', '').startswith('kind://') for n in nodes)
     namespace = 'mic3-bootstrap-' + uuid4().hex[:10]
     k = [*base, '-n', namespace]
     helm = ['helm', '--kubeconfig', os.environ['MIC3_KIND_KUBECONFIG'],

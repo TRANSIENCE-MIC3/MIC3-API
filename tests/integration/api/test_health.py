@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 
-from mic3_api.main import create_app
+from tests.integration.factories import app_without_listener
 
 
 class StubDatabase:
@@ -23,7 +23,7 @@ class StubDatabase:
 
 
 def probe(test_settings, path: str, database: StubDatabase):
-    with TestClient(create_app(settings=test_settings, database=database)) as client:
+    with TestClient(app_without_listener(test_settings, database=database)) as client:
         return client.get(path)
 
 
@@ -48,7 +48,7 @@ def test_ready_reflects_database_reachability(test_settings, error, code, status
 
 def test_docs_and_openapi_schema(test_settings):
     settings = test_settings.model_copy(update={"app_name": "Integration Test API"})
-    with TestClient(create_app(settings=settings)) as client:
+    with TestClient(app_without_listener(settings)) as client:
         assert client.get("/docs").status_code == 200
         schema = client.get("/openapi.json").json()
 

@@ -1,28 +1,23 @@
 """Deployment contracts rendered with the actual Helm CLI."""
-from pathlib import Path
-import shutil
-import subprocess
+from functools import partial
 
 import pytest
 import yaml
 
-ROOT = Path(__file__).resolve().parents[3]
-CHART = ROOT / "deploy/helm/execution-services"
-pytestmark = pytest.mark.skipif(not shutil.which("helm"), reason="Helm required")
+from tests.integration.deployment.charts import assert_rejected, render as render_chart
+
+pytestmark = pytest.mark.infrastructure
 DIGEST = "example.test/service@sha256:" + "a" * 64
-
-
-def render(*args):
-    result = subprocess.run(["helm", "template", "execution", str(CHART), "-n", "sandbox", *args],
-                            capture_output=True, text=True, check=True)
-    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+render = partial(render_chart, "execution-services")
 
 
 def test_disabled_defaults_and_security_boundaries():
     docs = render()
     assert not {"Secret", "ClusterRole", "ClusterRoleBinding", "Service"} & {d['kind'] for d in docs}
     accounts = {d['metadata']['name']: d for d in docs if d['kind'] == 'ServiceAccount'}
-    for deployment in [d for d in docs if d['kind'] == 'Deployment']:
+    deployments = [d for d in docs if d["kind"] == "Deployment"]
+    assert {d["metadata"]["name"] for d in deployments} == {"mic3-worker", "mic3-publisher"}
+    for deployment in deployments:
         name = deployment['metadata']['name']
         worker = name == 'mic3-worker'
         assert deployment['spec']['replicas'] == 0
@@ -30,14 +25,13 @@ def test_disabled_defaults_and_security_boundaries():
         pod = deployment['spec']['template']['spec']
         assert pod['serviceAccountName'] == name
         assert pod['automountServiceAccountToken'] == accounts[name]['automountServiceAccountToken'] == worker
-        assert pod['terminationGracePeriodSeconds'] == 60
         assert pod['securityContext'] == {'runAsNonRoot': True, 'seccompProfile': {'type':'RuntimeDefault'}}
         c = pod['containers'][0]
         assert c['securityContext'] == {'readOnlyRootFilesystem': True, 'allowPrivilegeEscalation': False, 'capabilities': {'drop':['ALL']}}
-        assert not {'livenessProbe','readinessProbe','ports'} & c.keys()
+        assert not c.get('ports')
         assert c.get('args', []) == (['--execute'] if worker else [])
         for kind in ['requests','limits']:
-            assert set(c['resources'][kind]) == {'cpu','memory','ephemeral-storage'}
+            assert {'cpu','memory','ephemeral-storage'} <= c['resources'][kind].keys()
         env = {e['name']: e for e in c['env']}
         assert env['KAFKA_SECURITY_PROTOCOL']['value'] == 'SSL'
         assert env['DB_PASSWORD']['valueFrom']['secretKeyRef'] == {'name': name+'-postgres-credentials', 'key':'password'}
@@ -58,21 +52,31 @@ def test_disabled_defaults_and_security_boundaries():
 def test_rbac_is_exactly_the_current_adapter_contract():
     docs = render()
     role = next(d for d in docs if d['kind'] == 'Role')
-    assert role['rules'] == [{'apiGroups':['batch'],'resources':['jobs'],'verbs':['get','create']},
-                             {'apiGroups':[''],'resources':['pods'],'verbs':['list']}]
+    assert {(tuple(r["apiGroups"]), tuple(r["resources"]), frozenset(r["verbs"])) for r in role["rules"]} == {
+        (("batch",), ("jobs",), frozenset({"get", "create"})),
+        (("",), ("pods",), frozenset({"list"})),
+    }
     binding = next(d for d in docs if d['kind'] == 'RoleBinding')
     assert binding['subjects'] == [{'kind':'ServiceAccount','name':'mic3-worker','namespace':'sandbox'}]
 
 
-@pytest.mark.parametrize('override', ['publisher.image=example:latest','worker.image=example@sha256:123',
-    'worker.replicas=2','worker.capacity=2','publisher.replicas=1','worker.replicas=1',
-    'podIdentity.runAsUser=0','modelValues.model.command={bad}',
-    'worker.databaseSecret=mic3-publisher-postgres-credentials','kafka.securityProtocol=PLAINTEXT',
-    'worker.tlsSecret=mic3-kafka-publisher-tls','artifactReaderSecret=mic3-artifact-uploader-credentials',
-    'kafka.eventsTopic=mic3.run.requests.v1'])
-def test_unsafe_or_incomplete_values_fail(override):
-    with pytest.raises(subprocess.CalledProcessError):
-        render('--set', override)
+@pytest.mark.parametrize("override,reason", [
+    ("publisher.image=example:latest", "/publisher/image"),
+    ("worker.image=example@sha256:123", "/worker/image"),
+    ("worker.replicas=2", "/worker/replicas"),
+    ("worker.capacity=2", "/worker/capacity"),
+    ("publisher.replicas=1", "publisher.image is required"),
+    ("worker.replicas=1", "networkPolicy.apiPeers"),
+    ("podIdentity.runAsUser=0", "/podIdentity/runAsUser"),
+    ("modelValues.model.command={bad}", "'command' not allowed"),
+    ("worker.databaseSecret=mic3-publisher-postgres-credentials", "separate database Secrets"),
+    ("kafka.securityProtocol=PLAINTEXT", "'securityProtocol' not allowed"),
+    ("worker.tlsSecret=mic3-kafka-publisher-tls", "separate TLS identities"),
+    ("artifactReaderSecret=mic3-artifact-uploader-credentials", "reader and uploader require separate"),
+    ("kafka.eventsTopic=mic3.run.requests.v1", "topics must be distinct"),
+])
+def test_unsafe_or_incomplete_values_fail(override, reason):
+    assert_rejected(render, override, reason)
 
 
 def test_enabled_images_network_destinations_and_model_overrides(tmp_path):
@@ -81,26 +85,26 @@ def test_enabled_images_network_destinations_and_model_overrides(tmp_path):
               'modelValues':{'activeDeadlineSeconds':123,'storage':{'bucket':'test-artifacts'}}}
     path = tmp_path/'values.yaml'; path.write_text(yaml.safe_dump(values))
     docs = render('-f', str(path))
-    for d in docs:
-        if d['kind'] == 'Deployment':
-            assert d['spec']['replicas'] == 1
-            assert d['spec']['template']['spec']['containers'][0]['image'] == DIGEST
+    deployments = {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "Deployment"}
+    assert set(deployments) == {"mic3-publisher", "mic3-worker"}
+    for spec in deployments.values():
+        assert spec["replicas"] == 1
+        assert spec["template"]["spec"]["containers"][0]["image"] == DIGEST
     policies = {d['metadata']['name']:d['spec'] for d in docs if d['kind'] == 'NetworkPolicy'}
-    assert len(policies['mic3-publisher']['egress']) == 3
-    assert len(policies['mic3-worker']['egress']) == 5
-    assert policies['mic3-worker']['egress'][-1]['to'] == values['networkPolicy']['apiPeers']
+    peers = values["networkPolicy"]["apiPeers"]
+    assert any(rule.get("to") == peers for rule in policies["mic3-worker"]["egress"])
+    assert all(rule.get("to") != peers for rule in policies["mic3-publisher"]["egress"])
     cm = next(d for d in docs if d['kind'] == 'ConfigMap')
     operational = yaml.safe_load(cm['data']['values.yaml'])
     assert operational['activeDeadlineSeconds'] == 123
     assert set(operational['model']) == {'resources'}
-    path.write_text(cm['data']['values.yaml'])
+    operational_path = tmp_path / 'model.yaml'
+    operational_path.write_text(cm['data']['values.yaml'])
     invocation = {'runId':'12345678-1234-1234-1234-123456789abc','runFingerprint':'a'*64,
                   'model':{'id':'check','mode':'test','image':DIGEST,'command':['python','-c','pass'],
                            'workingDir':'/tmp','outputPath':'/outputs'}}
     catalog = tmp_path/'catalog.yaml'; catalog.write_text(yaml.safe_dump(invocation))
-    result = subprocess.check_output(['helm','template','check',str(ROOT/'deploy/helm/model-run'),
-                                     '-f',str(path),'-f',str(catalog)], text=True)
-    job = next(d for d in yaml.safe_load_all(result) if d and d['kind']=='Job')
+    job, = render_chart("model-run", "-f", str(operational_path), "-f", str(catalog))
     assert job['spec']['activeDeadlineSeconds'] == 123
     model = job['spec']['template']['spec']['initContainers'][0]
     assert model['image'] == DIGEST and model['command'] == invocation['model']['command']

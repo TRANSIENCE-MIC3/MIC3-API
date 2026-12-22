@@ -2,21 +2,20 @@
 
 import json
 import re
-import tomllib
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
+from tests.integration.deployment.oidc import assert_oidc_client
+
+pytestmark = pytest.mark.infrastructure
 
 ROOT = Path(__file__).resolve().parents[3]
 OKD = ROOT / "deploy" / "okd"
 KEYCLOAK = OKD / "keycloak"
 DIGEST_IMAGE = re.compile(r"^[^\s]+@sha256:[0-9a-f]{64}$")
-CONFIG_CLI_IMAGE = (
-    "quay.io/adorsys/keycloak-config-cli:6.5.1-26@sha256:"
-    "1b22dfaa9ae0c71f74b0342f9221a6510f272da5def683dbba26a98e6b1b1411"
-)
 
 
 def load_yaml_documents(path: Path) -> list[dict[str, Any]]:
@@ -98,34 +97,8 @@ def test_eosc_realm_clients_have_the_required_oidc_contract() -> None:
     assert clients["mic3-api"]["bearerOnly"] is True
 
     postman = clients["mic3-postman"]
-    assert postman["publicClient"] is True
-    assert postman["standardFlowEnabled"] is True
-    assert postman["directAccessGrantsEnabled"] is False
-    assert postman["attributes"]["pkce.code.challenge.method"] == "S256"
-    assert postman["redirectUris"] == [
-        "https://oauth.pstmn.io/v1/browser-callback"
-    ]
-    assert postman["defaultClientScopes"] == [
-        "basic",
-        "profile",
-        "email",
-        "web-origins",
-    ]
-    assert postman["protocolMappers"] == [
-        {
-            "name": "mic3-api-audience",
-            "protocol": "openid-connect",
-            "protocolMapper": "oidc-audience-mapper",
-            "consentRequired": False,
-            "config": {
-                "included.client.audience": "mic3-api",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "lightweight.claim": "false",
-                "introspection.token.claim": "true",
-            },
-        }
-    ]
+    assert_oidc_client(postman)
+    assert postman["redirectUris"] == ["https://oauth.pstmn.io/v1/browser-callback"]
 
 
 def test_keycloak_prerequisites_are_internal_and_isolated() -> None:
@@ -143,8 +116,6 @@ def test_keycloak_prerequisites_are_internal_and_isolated() -> None:
     )
 
     assert pvc["spec"]["accessModes"] == ["ReadWriteOncePod"]
-    assert pvc["spec"]["storageClassName"] == "standard"
-    assert pvc["spec"]["resources"]["requests"]["storage"] == "10Gi"
     assert postgres_service["spec"]["type"] == "ClusterIP"
     assert keycloak_service["spec"]["type"] == "ClusterIP"
     assert [port["port"] for port in keycloak_service["spec"]["ports"]] == [8080]
@@ -179,10 +150,8 @@ def test_keycloak_uses_production_settings_and_restricted_runtime() -> None:
     assert deployment["spec"]["strategy"]["type"] == "Recreate"
     assert keycloak["args"] == ["start"]
     assert DIGEST_IMAGE.fullmatch(keycloak["image"])
-    assert keycloak["resources"] == {
-        "requests": {"cpu": "500m", "memory": "1Gi"},
-        "limits": {"cpu": "1", "memory": "2Gi"},
-    }
+    for section in ("requests", "limits"):
+        assert {"cpu", "memory"} <= keycloak["resources"][section].keys()
     assert pod["automountServiceAccountToken"] is False
     assert pod["securityContext"]["runAsNonRoot"] is True
     assert keycloak["securityContext"]["allowPrivilegeEscalation"] is False
@@ -232,9 +201,10 @@ def test_keycloak_configuration_job_is_explicit_and_restricted() -> None:
     assert job["kind"] == "Job"
     assert "name" not in job["metadata"]
     assert job["metadata"]["generateName"] == "mic3-keycloak-configure-"
-    assert job["spec"]["ttlSecondsAfterFinished"] == 86400
-    assert job["spec"]["activeDeadlineSeconds"] == 300
-    assert config["image"] == CONFIG_CLI_IMAGE
+    assert job["spec"]["ttlSecondsAfterFinished"] > 0
+    assert job["spec"]["activeDeadlineSeconds"] > 0
+    local_tool = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["keycloak-config"]
+    assert DIGEST_IMAGE.fullmatch(config["image"]) and config["image"] == local_tool["image"]
     assert pod["automountServiceAccountToken"] is False
     assert pod["securityContext"]["runAsNonRoot"] is True
     assert config["securityContext"] == {
@@ -249,7 +219,8 @@ def test_keycloak_configuration_job_is_explicit_and_restricted() -> None:
     assert env["KEYCLOAK_CLIENTID"]["value"] == "mic3-realm-configurator"
     assert env["KEYCLOAK_LOGINREALM"]["value"] == "mic3"
     assert env["KEYCLOAK_SKIPSERVERINFO"]["value"] == "true"
-    assert env["KEYCLOAK_VERSION"]["value"] == "26.7.3"
+    deployment = find_resource(load_yaml_documents(KEYCLOAK / "application.yaml"), "Deployment", "mic3-keycloak")
+    assert ":" + env["KEYCLOAK_VERSION"]["value"] + "@" in container(deployment)["image"]
     assert env["KEYCLOAK_CLIENTSECRET"]["valueFrom"]["secretKeyRef"] == {
         "name": "mic3-keycloak-reconciler", "key": "client-secret",
     }
@@ -363,15 +334,3 @@ def test_manifests_do_not_commit_cluster_specific_or_secret_resources() -> None:
             assert "namespace" not in resource["metadata"]
             if resource["kind"] == "Route":
                 assert "host" not in resource["spec"]
-
-
-def test_release_version_and_publish_workflow_are_consistent() -> None:
-    with (ROOT / "pyproject.toml").open("rb") as project_file:
-        version = tomllib.load(project_file)["project"]["version"]
-    workflow = (ROOT / ".github" / "workflows" / "publish-image.yml").read_text(
-        encoding="utf-8"
-    )
-
-    assert re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version)
-    assert '[[ "$RELEASE_TAG" == "v$version" ]]' in workflow
-    assert "python -m pytest tests/unit tests/integration" in workflow

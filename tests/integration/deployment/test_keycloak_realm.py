@@ -2,21 +2,15 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
+from tests.integration.deployment.oidc import assert_oidc_client
+
+pytestmark = pytest.mark.infrastructure
+
 ROOT = Path(__file__).resolve().parents[3]
-REALM_CONFIG = (
-    ROOT
-    / "deploy"
-    / "local"
-    / "keycloak"
-    / "config"
-    / "mic3-realm.json"
-)
-CONFIG_CLI_IMAGE = (
-    "quay.io/adorsys/keycloak-config-cli:6.5.1-26@sha256:"
-    "1b22dfaa9ae0c71f74b0342f9221a6510f272da5def683dbba26a98e6b1b1411"
-)
+REALM_CONFIG = ROOT / "deploy/local/keycloak/config/mic3-realm.json"
 
 
 def load_realm() -> dict[str, Any]:
@@ -43,34 +37,10 @@ def test_local_realm_config_has_stable_oidc_contract() -> None:
     assert api_client["directAccessGrantsEnabled"] is False
 
     local_client = clients["mic3-local"]
-    assert local_client["publicClient"] is True
-    assert local_client["standardFlowEnabled"] is True
-    assert local_client["directAccessGrantsEnabled"] is False
-    assert local_client["attributes"]["pkce.code.challenge.method"] == "S256"
-    assert local_client["defaultClientScopes"] == [
-        "basic",
-        "profile",
-        "email",
-        "web-origins",
-    ]
+    assert_oidc_client(local_client)
     assert local_client["redirectUris"] == [
         "http://localhost:8000/docs/oauth2-redirect",
         "https://oauth.pstmn.io/v1/browser-callback",
-    ]
-    assert local_client["protocolMappers"] == [
-        {
-            "name": "mic3-api-audience",
-            "protocol": "openid-connect",
-            "protocolMapper": "oidc-audience-mapper",
-            "consentRequired": False,
-            "config": {
-                "included.client.audience": "mic3-api",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "lightweight.claim": "false",
-                "introspection.token.claim": "true",
-            },
-        }
     ]
 
 
@@ -84,7 +54,7 @@ def test_compose_runs_reconciliation_as_an_explicit_one_shot_tool() -> None:
     assert keycloak["command"] == ["start-dev"]
     assert "volumes" not in keycloak
     assert keycloak["environment"]["KC_HOSTNAME_BACKCHANNEL_DYNAMIC"] == "true"
-    assert config["image"] == CONFIG_CLI_IMAGE
+    assert "@sha256:" in config["image"]
     assert config["profiles"] == ["tools"]
     assert config["depends_on"]["keycloak"]["condition"] == "service_healthy"
     assert config["volumes"] == [

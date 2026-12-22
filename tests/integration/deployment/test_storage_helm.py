@@ -1,38 +1,26 @@
 """Render real charts and check storage/security boundaries without a cluster."""
 
 import json
-import os
-from pathlib import Path
-import shutil
-import subprocess
 from uuid import UUID
 
 import pytest
-import yaml
 
-from mic3_api.application.models.catalog import ReleaseDefinition
-from mic3_api.application.models.execution import ExecutionDefinition
+from mic3_api.application.runs.execution import ExecutionWork
+from mic3_api.infrastructure.job_renderer import HelmJobRenderer
 from mic3_api.infrastructure.model_jobs import model_job_values
-from tests.catalog_data import CONFIG, MODE
+from tests.catalog_data import CONFIG, MODE, release_definition
+from tests.integration.deployment import charts
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = charts.ROOT
 RUN_ID = UUID("12345678-1234-1234-1234-123456789abc")
-HELM = os.environ.get("HELM_BIN") or shutil.which("helm")
-pytestmark = pytest.mark.skipif(not HELM, reason="Helm required; set HELM_BIN if not on PATH")
+pytestmark = pytest.mark.infrastructure
 
 
-def render(chart, *args, mode=MODE):
-    values = None
+def render(chart, *args):
     if chart == "model-run":
-        definition = ReleaseDefinition(CONFIG["model_id"], CONFIG["display_name"], CONFIG["image_digest"],
-                                       ExecutionDefinition.from_dict(CONFIG["execution_definition"]))
-        values = json.dumps(model_job_values(definition, {"mode": mode}, RUN_ID, "a" * 64))
-        args = ("-f", "-", *args)
-    result = subprocess.run(
-        [HELM, "template", "example-run", str(ROOT / "deploy/helm" / chart), *args],
-        capture_output=True, text=True, check=True, input=values,
-    )
-    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+        values = model_job_values(release_definition(), {"mode": MODE}, RUN_ID, "a" * 64)
+        return charts.render(chart, "-f", "-", *args, values=json.dumps(values))
+    return charts.render(chart, *args)
 
 
 def test_storage_retains_pvc_and_only_bootstrap_gets_both_identities():
@@ -59,20 +47,19 @@ def test_storage_retains_pvc_and_only_bootstrap_gets_both_identities():
     assert all("mic3-artifacts" in r for s in policy["Statement"] for r in s["Resource"])
 
 
-@pytest.mark.parametrize("mode", list(CONFIG["execution_definition"]["modes"]))
-def test_model_copy_is_sequential_isolated_and_not_a_helm_release_hook(mode):
-    docs = render("model-run", mode=mode)
-    job, = docs
+def test_model_copy_is_sequential_isolated_and_not_a_helm_release_hook():
+    work = ExecutionWork(RUN_ID, release_definition(), {"mode": MODE}, "a" * 64, "sandbox", None)
+    job = HelmJobRenderer(ROOT / "deploy/helm/model-run").render(work)
     assert job["kind"] == "Job"
     assert "helm.sh/hook" not in job["metadata"].get("annotations", {})
     assert job["metadata"]["name"] == f"mic3-run-{RUN_ID}"
-    assert len(job["metadata"]["annotations"]["mic3.io/fingerprint"]) == 64
+    assert job["metadata"]["annotations"]["mic3.io/fingerprint"] == work.fingerprint
     assert job["spec"]["backoffLimit"] == 0
     assert "ttlSecondsAfterFinished" not in job["spec"]
     pod = job["spec"]["template"]["spec"]
     model, = pod["initContainers"]
     copy, = pod["containers"]
-    invocation = CONFIG["execution_definition"]["modes"][mode]
+    invocation = CONFIG["execution_definition"]["modes"][MODE]
     assert model["command"] == invocation["arguments"]
     assert model["workingDir"] == invocation["working_directory"]
     assert model["volumeMounts"][0]["mountPath"] == invocation["output_directory"]
@@ -115,8 +102,8 @@ def test_local_overrides_keep_shared_secret_contract_and_reader_is_read_only():
 
 @pytest.mark.parametrize("override", ["model.mode=../escape", "model.image=example:latest", "runId=../escape", "runId="])
 def test_invalid_run_values_are_rejected(override):
-    with pytest.raises(subprocess.CalledProcessError):
-        render("model-run", "--set", override)
+    field = "/" + override.split("=")[0].replace(".", "/")
+    charts.assert_rejected(render, override, field, "model-run")
 
 
 def test_image_versions_have_separate_cleanup_prefixes():

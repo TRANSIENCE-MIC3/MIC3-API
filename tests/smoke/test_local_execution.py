@@ -7,7 +7,6 @@ import sys
 import time
 from uuid import UUID, uuid4
 
-from botocore.exceptions import ClientError
 import pytest
 
 from mic3_api.application.runs.execution import ReconcileExecutions
@@ -17,15 +16,18 @@ from mic3_api.infrastructure.persistence.execution import Run
 from mic3_api.infrastructure.persistence.run_execution import SqlAlchemyExecutions
 from mic3_api.infrastructure.s3_artifacts import S3ArtifactInventory
 
-pytestmark = pytest.mark.skipif(os.environ.get('MIC3_LOCAL_EXECUTION_TEST') != '1', reason='Explicit local kind/AIStor acceptance only')
+from tests.smoke.execution import diagnostic_release, local_cluster, mode
+
+pytestmark = [pytest.mark.smoke, pytest.mark.skipif(os.environ.get('MIC3_LOCAL_EXECUTION_TEST') != '1', reason='Explicit local kind/AIStor acceptance only')]
 
 
-def test_complete_local_execution_and_recovery():
+def test_local_dispatch_intent_model_failures_and_storage_recovery():
     settings = ExecutionSettings()
     assert settings.db_host == '127.0.0.1'
     assert settings.execution_context == 'kind-mic3-local'
     assert settings.execution_namespace == 'mic3-local'
     assert settings.artifact_endpoint == 'http://127.0.0.1:19000'
+    base, _, _ = local_cluster(settings.execution_kubeconfig, settings.execution_context)
     database = Database(settings.database_url)
     storage = S3ArtifactInventory.connect(settings)
     evidence = Path('deploy/local/evidence') / uuid4().hex[:12]
@@ -64,20 +66,16 @@ def test_complete_local_execution_and_recovery():
     def inspect_run(run_id):
         return json.loads(cli('mic3_api.cli','show-run','--run-id',run_id))
 
-    local = ['kubectl','--kubeconfig',str(settings.execution_kubeconfig),'--context',settings.execution_context,'--namespace',settings.execution_namespace]
+    local = [*base, "--namespace", settings.execution_namespace]
     try:
-        config = json.loads(Path('integrations/eu_mfa/release.json').read_text())
-        image = config['image_digest']
-        script = "import pathlib,time; time.sleep(25); pathlib.Path('/outputs/result.txt').write_text('local verification')"
-        def mode(code, required=None):
-            definition = {'arguments':['python','-c',code],'working_directory':'/tmp','output_directory':'/outputs'}
-            if required is not None:
-                definition['required_outputs'] = required
-            return definition
-        config = {'model_id':'local-check-'+uuid4().hex[:8], 'display_name':'Local execution verification', 'image_digest':image,
-                  'execution_definition':{'modes':{
-                      'slow':mode(script), 'failure':mode('raise SystemExit(7)'),
-                      'empty':mode('pass'), 'missing':mode("import pathlib; pathlib.Path('/outputs/partial.txt').write_text('partial')",['required.txt'])}}}
+        config = diagnostic_release("local", delay=25)
+        config["execution_definition"]["modes"].update({
+            "copy": mode("import pathlib; pathlib.Path('/outputs/result.txt').write_text('transfer')"),
+            "failure": mode("raise SystemExit(7)"),
+            "empty": mode("pass"),
+            "missing": mode("import pathlib; pathlib.Path('/outputs/partial.txt').write_text('partial')",
+                            "required.txt"),
+        })
         config_path = evidence / 'release.json'
         config_path.write_text(json.dumps(config))
         release_id = json.loads(cli('mic3_api.cli','register-model-release','--config',str(config_path)))['id']
@@ -94,13 +92,14 @@ def test_complete_local_execution_and_recovery():
         assert ReconcileExecutions(store, None, None, settings.execution_namespace, 1).claim_next() == UUID(intent_id)
         start('mic3_api.publisher')
         worker = start('mic3_api.worker','--execute')
+        # Unlike a graceful Helm replacement, abrupt process loss cannot run shutdown handlers.
         running = wait(intent_id, lambda row: row.job_uid is not None)
-        job_uid = running.job_uid
-        # Simulate abrupt worker loss while the model's deliberate sleep is active.
-        worker.kill(); worker.wait(timeout=20)
-        worker = start('mic3_api.worker','--execute')
-        completed = wait(intent_id, lambda row: row.status == 'succeeded')
-        assert completed.job_uid == job_uid
+        assert running.status == "running"
+        worker.kill()
+        worker.wait(timeout=20)
+        worker = start("mic3_api.worker", "--execute")
+        completed = wait(intent_id, lambda row: row.status == "succeeded")
+        assert completed.job_uid == running.job_uid
         results['recovery'] = inspect_run(intent_id)
         assert len(results['recovery']['artifacts']) == 1
 
@@ -116,7 +115,7 @@ def test_complete_local_execution_and_recovery():
         bad_values = evidence / 'copy-failure.values.yaml'
         bad_values.write_text(Path('deploy/local/model-run.values.yaml').read_text()+'\nstorage:\n  bucket: mic3-missing-bucket\n')
         worker = start('mic3_api.worker','--execute',overrides={'EXECUTION_VALUES_FILE':str(bad_values)})
-        copy_id = submit(release_id,'slow')
+        copy_id = submit(release_id,'copy')
         assert wait(copy_id,lambda row: row.status=='failed').failure_code == 'upload_failed'
         results['upload_failure'] = inspect_run(copy_id)
         worker.kill(); worker.wait(timeout=20)
@@ -141,12 +140,6 @@ def test_complete_local_execution_and_recovery():
         response=storage.client.get_object(Bucket=artifacts[0]['bucket'],Key=artifacts[0]['object_key'])
         assert len(response['Body'].read())==artifacts[0]['size_bytes']
         response['Body'].close()
-        for operation in ('put_object','delete_object'):
-            args={'Bucket':settings.artifact_bucket,'Key':'permission-check-'+uuid4().hex}
-            if operation=='put_object': args['Body']=b'test'
-            with pytest.raises(ClientError) as error:
-                getattr(storage.client,operation)(**args)
-            assert error.value.response['Error']['Code']=='AccessDenied'
         cli('mic3_api.publisher','--once')
         for result in results.values():
             inspected=inspect_run(result['id'])

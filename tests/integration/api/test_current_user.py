@@ -11,11 +11,12 @@ from sqlalchemy.orm import Session
 from mic3_api.application.authentication import IdentityProviderUnavailableError, InvalidAccessTokenError
 from mic3_api.infrastructure.database import Database
 from mic3_api.infrastructure.persistence import Role, User, UserIdentity, UserRole
-from mic3_api.main import create_app
-from tests.integration.factories import AUTH, IDENTITY, StubTokenValidator, count
+from tests.integration.factories import app_without_listener, AUTH, IDENTITY, StubTokenValidator, count
 
 PROTECTED = [("get", "/users/me"), ("get", "/users"), ("post", "/runs"), ("get", "/runs"),
-             ("get", f"/runs/{uuid4()}"), ("get", "/runs/events")]
+             ("get", f"/runs/{uuid4()}"), ("get", "/runs/events"),
+             ("get", f"/runs/{uuid4()}/artifacts/download"),
+             ("get", f"/runs/{uuid4()}/artifacts/{uuid4()}")]
 
 
 class TrackingDatabase(Database):
@@ -35,7 +36,7 @@ class TrackingDatabase(Database):
 def test_first_request_provisions_member_and_repeated_request_is_idempotent(migrated_engine, postgres_test_settings):
     validator = StubTokenValidator()
     database = TrackingDatabase(postgres_test_settings)
-    with TestClient(create_app(settings=postgres_test_settings, database=database,
+    with TestClient(app_without_listener(postgres_test_settings, database=database,
                                token_validator=validator)) as client:
         first = client.get("/users/me", headers={"Authorization": "Bearer first-token"})
         second = client.get("/users/me", headers={"Authorization": "Bearer second-token"})
@@ -101,6 +102,6 @@ def test_database_session_failure_returns_service_unavailable(test_settings):
         def open_session(self) -> Session:
             raise OperationalError("connect", {}, Exception("unavailable"))
 
-    with TestClient(create_app(settings=test_settings, database=UnavailableDatabase(),
+    with TestClient(app_without_listener(test_settings, database=UnavailableDatabase(),
                                token_validator=StubTokenValidator())) as client:
         assert client.get("/users/me", headers=AUTH).status_code == 503
